@@ -18,6 +18,7 @@ import pygame
 
 from inputs import ACTION_BACK
 from modules.steam.session import fmt_duration
+from modules.steam.steam_web import FRIEND_SECTIONS
 from modules.system.news_screen import wrap_text
 from screen import Screen
 
@@ -38,6 +39,8 @@ CARD_BORDER = (38, 50, 78)
 TRACK = (34, 44, 66)
 
 RETOUR_RECT = pygame.Rect(690, 0, 110, 58)
+LANG_LABELS = {"fr": "FR", "en": "EN"}
+GUIDE_ROWS = 4                  # guides visibles à la fois (▲/▼ pour les autres)
 TABS = [("vue", "Vue"), ("perf", "Perf"), ("succes", "Succès"), ("guides", "Guides"),
         ("amis", "Amis"), ("captures", "Captures")]
 TAB_Y, TAB_H = 116, 46
@@ -180,6 +183,9 @@ class SteamScreen(_SteamBase):
         super().__init__(app)
         self.tab = "vue"
         self.guide = 0
+        self.guide_top = 0          # 1er guide visible (liste déroulante)
+        self.friend_top = 0         # 1re ligne visible de la liste d'amis
+        self.friend = ""            # SteamID de l'ami ouvert (fiche), "" = liste
         self.shot = 0
         self.notice = ("", 0.0)
         self._zones: list[tuple[pygame.Rect, str, object]] = []
@@ -195,7 +201,8 @@ class SteamScreen(_SteamBase):
 
     def _signature(self):
         notice = self.notice[0] if time.monotonic() - self.notice[1] < 4 else ""
-        return super()._signature() + (self.tab, self.guide, self.shot, notice)
+        return super()._signature() + (self.tab, self.guide, self.guide_top, self.friend_top,
+                                       self.friend, self.shot, notice)
 
     # ---------------------------------------------------------------- entrées
     def handle_touch(self, pos):
@@ -210,6 +217,15 @@ class SteamScreen(_SteamBase):
                 elif kind == "open":
                     ok = self.steam.open_guide(value)
                     self.notice = ("Ouvert sur le PC" if ok else "PC hors ligne", time.monotonic())
+                elif kind == "scroll":
+                    setattr(self, value[0], value[1])
+                elif kind == "friend":
+                    self.friend = value
+                elif kind == "friend_action":
+                    action, sid = value
+                    ok = self.steam.friend_action(action, sid)
+                    done = "Discussion ouverte sur le PC" if action == "chat" else "Connexion à sa partie…"
+                    self.notice = (done if ok else "PC hors ligne", time.monotonic())
                 elif kind == "shot":
                     self.shot = value
                 self._last = None
@@ -316,7 +332,7 @@ class SteamScreen(_SteamBase):
             same = [f["name"] for f in friends if f["same"]]
             line = (f"{', '.join(same[:2])} joue{'nt' if len(same) > 1 else ''} aussi" if same
                     else "Aucun ami sur ce jeu")
-            others = len(friends) - len(same)
+            others = sum(1 for f in friends if 0 < f["rank"] < 4)      # connectés, hors ce jeu
             more = f"+ {others} ami{'s' if others > 1 else ''} en ligne" if others else ""
         surface.blit(self.f_small.render(fit(line, self.f_small, r.w), True, WHITE), (r.x, r.y + 76))
         if more:
@@ -467,28 +483,52 @@ class SteamScreen(_SteamBase):
         surface.blit(self.f_tiny.render("Pointillés = pas encore débloqué.", True, FAINT),
                      (x, right.bottom - 22))
 
+    # ---------------------------------------------------------------- listes
+    def _scroll(self, surface, rect, attr, top, total, step) -> None:
+        """Deux boutons (triangles dessinés : la police n'a pas ▲▼) + position écrite."""
+        half = (rect.w - 90) // 2
+        for i, (up, new) in enumerate(((True, max(0, top - step)),
+                                       (False, min(max(0, total - 1), top + step)))):
+            btn = pygame.Rect(rect.x + i * (half + 90), rect.y, half, rect.h)
+            active = (top > 0) if up else (top + step < total)
+            card(surface, btn)
+            cx, cy = btn.centerx, btn.centery
+            pts = ([(cx - 9, cy + 5), (cx + 9, cy + 5), (cx, cy - 6)] if up
+                   else [(cx - 9, cy - 5), (cx + 9, cy - 5), (cx, cy + 6)])
+            pygame.draw.polygon(surface, WHITE if active else TRACK, pts)
+            if active:
+                self._zones.append((btn, "scroll", (attr, new)))
+        label = self.f_tiny.render(f"{min(top + 1, total)}-{min(top + step, total)} sur {total}", True, DIM)
+        surface.blit(label, label.get_rect(center=rect.center))
+
     # ---------------------------------------------------------------- Guides
     def _tab_guides(self, surface, s, live) -> None:
         guides = s.guides
         if not guides:
             card(surface, CONTENT)
+            langs = " et ".join({"fr": "français", "en": "anglais"}.get(x, x) for x in self.steam.web.guide_languages)
             self._message(surface, CONTENT, [
                 "Guides : ajoute STEAM_API_KEY dans le .env du Pi." if not self.steam.web.has_key
-                else "Chargement des guides…" if guides is None else "Aucun guide pour ce jeu."])
+                else "Chargement des guides…" if guides is None else f"Aucun guide en {langs} pour ce jeu."])
             return
-        self.guide = min(self.guide, len(guides) - 1, 3)
-        surface.blit(self.f_small.render("Les plus appréciés · touche pour le détail", True, DIM),
+        self.guide = min(self.guide, len(guides) - 1)
+        self.guide_top = min(self.guide_top, max(0, len(guides) - GUIDE_ROWS))
+        surface.blit(self.f_small.render(f"{len(guides)} guides · les mieux notés d'abord", True, DIM),
                      (CONTENT.x, CONTENT.y))
-        for i, g in enumerate(guides[:4]):
-            rect = pygame.Rect(CONTENT.x, CONTENT.y + 22 + i * 68, 360, 62)
+        for row, i in enumerate(range(self.guide_top, min(self.guide_top + GUIDE_ROWS, len(guides)))):
+            g = guides[i]
+            rect = pygame.Rect(CONTENT.x, CONTENT.y + 22 + row * 58, 360, 54)
             on = i == self.guide
             card(surface, rect, self.steam.accent if on else CARD_BORDER)
             surface.blit(self.f_text.render(fit(g["title"], self.f_text, rect.w - 24), True, WHITE),
-                         (rect.x + 12, rect.y + 10))
-            votes = f"{g['positive']} % d'avis positifs" if g["positive"] is not None else "pas encore noté"
-            surface.blit(self.f_tiny.render(votes + (" · sélectionné" if on else ""), True, DIM),
-                         (rect.x + 12, rect.y + 36))
+                         (rect.x + 12, rect.y + 8))
+            votes = f"{g['positive']} % positifs" if g["positive"] is not None else "pas encore noté"
+            lang = LANG_LABELS.get(g.get("lang"), "")
+            surface.blit(self.f_tiny.render(" · ".join(x for x in (lang, votes, "sélectionné" if on else "") if x),
+                                            True, DIM), (rect.x + 12, rect.y + 32))
             self._zones.append((rect, "guide", i))
+        self._scroll(surface, pygame.Rect(CONTENT.x, CONTENT.bottom - 40, 360, 40), "guide_top",
+                     self.guide_top, len(guides), GUIDE_ROWS)
         g = guides[self.guide]
         panel = pygame.Rect(CONTENT.x + 372, CONTENT.y, CONTENT.w - 372, CONTENT.h)
         card(surface, panel)
@@ -496,7 +536,8 @@ class SteamScreen(_SteamBase):
         for line in wrap_text(g["title"], self.f_mid, w, 2):
             surface.blit(self.f_mid.render(line, True, WHITE), (x, y))
             y += 30
-        meta = [f"{g['positive']} % positifs" if g["positive"] is not None else "",
+        meta = [{"fr": "en français", "en": "en anglais"}.get(g.get("lang"), ""),
+                f"{g['positive']} % positifs" if g["positive"] is not None else "",
                 f"{number(g['favorites'])} favoris" if g["favorites"] else ""]
         surface.blit(self.f_tiny.render(" · ".join(m for m in meta if m), True, DIM), (x, y + 2))
         y += 26
@@ -539,51 +580,110 @@ class SteamScreen(_SteamBase):
 
     # ---------------------------------------------------------------- Amis
     def _tab_amis(self, surface, s, live) -> None:
-        left = pygame.Rect(CONTENT.x, CONTENT.y, 360, CONTENT.h)
+        left = pygame.Rect(CONTENT.x, CONTENT.y, 290, CONTENT.h)
         card(surface, left)
         x = left.x + 14
         self._label(surface, "Joueurs sur le jeu", (x, left.y + 12))
         n = s.players
-        big = self.f_big.render(number(n) if n is not None else "—", True, WHITE)
-        surface.blit(big, (x, left.y + 36))
+        surface.blit(self.f_big.render(number(n) if n is not None else "—", True, WHITE), (x, left.y + 36))
         surface.blit(self.f_small.render("en ligne maintenant" if live else "au dernier relevé", True, DIM),
-                     (x + big.get_width() + 12, left.y + 54))
-        plot = pygame.Rect(x, left.y + 100, left.w - 28, 130)
+                     (x, left.y + 76))
+        plot = pygame.Rect(x, left.y + 110, left.w - 28, 120)
         pygame.draw.line(surface, TRACK, plot.bottomleft, plot.bottomright, 1)
         hist = s.players_hist
         if len(hist) >= 2:
             vals = [v for _t, v in hist]
-            lo, hi = min(vals) * 0.95, max(vals) * 1.05 + 1
-            curve(surface, plot, hist, lo, hi, self.steam.accent)
+            curve(surface, plot, hist, min(vals) * 0.95, max(vals) * 1.05 + 1, self.steam.accent)
             surface.blit(self.f_tiny.render(f"Session : de {number(min(vals))} à {number(max(vals))}", True, DIM),
                          (x, plot.bottom + 10))
         else:
-            surface.blit(self.f_small.render("Courbe : un relevé toutes les 2 min", True, FAINT),
-                         (x, plot.centery))
-        right = pygame.Rect(CONTENT.x + 372, CONTENT.y, CONTENT.w - 372, CONTENT.h)
-        card(surface, right)
-        x, w = right.x + 14, right.w - 28
+            surface.blit(self.f_small.render("Un relevé toutes les 2 min", True, FAINT), (x, plot.centery))
+
+        right = pygame.Rect(CONTENT.x + 302, CONTENT.y, CONTENT.w - 302, CONTENT.h)
         friends = s.friends
         if friends is None:
+            card(surface, right)
             self._message(surface, right, ["Amis : ajoute STEAM_API_KEY (.env du Pi) et rends ta liste d'amis "
                                            "publique dans Steam."])
             return
-        self._label(surface, f"Amis Steam · {len(friends)} en ligne", (x, right.y + 12))
-        for i, f in enumerate(friends[:5]):
-            y = right.y + 38 + i * 50
-            if f["same"]:
-                box = pygame.Rect(x - 6, y - 4, w + 12, 46)
-                pygame.draw.rect(surface, self.steam.accent, box, width=2, border_radius=8)
-            tag = "MÊME JEU" if f["same"] else "EN JEU" if f["game"] else f["state"].upper()
-            t = self.f_tiny.render(tag, True, DIM)
-            surface.blit(t, t.get_rect(topright=(x + w, y + 12)))
-            surface.blit(self.f_text.render(fit(f["name"], self.f_text, w - t.get_width() - 10), True, WHITE), (x, y))
-            detail = f"joue à {f['game']}" if f["game"] else f["state"]
-            color = self.steam.accent if f["same"] else GREEN if f["game"] else DIM
-            surface.blit(self.f_tiny.render(fit(detail, self.f_tiny, w - t.get_width() - 10), True, color),
-                         (x, y + 22))
-        if not friends:
-            surface.blit(self.f_small.render("Aucun ami connecté", True, FAINT), (x, right.y + 44))
+        chosen = next((f for f in friends if f["id"] and f["id"] == self.friend), None)
+        if chosen is not None:
+            self._friend_card(surface, right, chosen)
+            return
+        self.friend = ""
+        online = sum(1 for f in friends if f["rank"] < 4)
+        surface.blit(self.f_small.render(f"Amis Steam · {online} en ligne sur {len(friends)} · touche un ami",
+                                         True, DIM), (right.x, right.y))
+        # Lignes : titre de section puis ses amis (même jeu, en jeu, en ligne, absents, hors ligne).
+        rows: list[tuple[str, object]] = []
+        for rank, title in enumerate(FRIEND_SECTIONS):
+            group = [f for f in friends if f["rank"] == rank]
+            if group:
+                rows.append(("section", f"{title} · {len(group)}"))
+                rows += [("friend", f) for f in group]
+        self.friend_top = min(self.friend_top, max(0, len(rows) - 1))
+        list_rect = pygame.Rect(right.x, right.y + 22, right.w, right.h - 22 - 46)
+        card(surface, list_rect)
+        y, shown = list_rect.y + 6, 0
+        for kind, item in rows[self.friend_top:]:
+            h = 26 if kind == "section" else 44
+            if y + h > list_rect.bottom - 4:
+                break
+            if kind == "section":
+                self._label(surface, item, (list_rect.x + 12, y + 6))
+            else:
+                self._friend_row(surface, pygame.Rect(list_rect.x + 6, y, list_rect.w - 12, h - 2), item)
+            y += h
+            shown += 1
+        if not rows:
+            surface.blit(self.f_small.render("Aucun ami", True, FAINT), (list_rect.x + 12, list_rect.y + 12))
+        self._scroll(surface, pygame.Rect(right.x, right.bottom - 40, right.w, 40), "friend_top",
+                     self.friend_top, len(rows), max(shown, 1))
+
+    def _friend_row(self, surface, rect, f) -> None:
+        if f["same"]:
+            pygame.draw.rect(surface, self.steam.accent, rect, width=2, border_radius=8)
+        tag = "MÊME JEU" if f["same"] else "EN JEU" if f["game"] else f["state"].upper()
+        t = self.f_tiny.render(tag, True, DIM)
+        surface.blit(t, t.get_rect(midright=(rect.right - 10, rect.centery)))
+        w = rect.w - t.get_width() - 30
+        surface.blit(self.f_text.render(fit(f["name"], self.f_text, w), True,
+                                        WHITE if f["rank"] < 4 else FAINT), (rect.x + 8, rect.y + 3))
+        detail = f"joue à {f['game']}" if f["game"] else f["state"]
+        color = self.steam.accent if f["same"] else GREEN if f["game"] else DIM
+        surface.blit(self.f_tiny.render(fit(detail, self.f_tiny, w), True, color), (rect.x + 8, rect.y + 24))
+        if f["id"]:
+            self._zones.append((rect, "friend", f["id"]))
+
+    def _friend_card(self, surface, rect, f) -> None:
+        """Fiche d'un ami : discussion ou rejoindre sa partie, sur le PC (client Steam)."""
+        card(surface, rect, self.steam.accent if f["same"] else CARD_BORDER)
+        x, w = rect.x + 16, rect.w - 32
+        surface.blit(self.f_mid.render(fit(f["name"], self.f_mid, w), True, WHITE), (x, rect.y + 14))
+        detail = f"joue à {f['game']}" if f["game"] else f["state"]
+        surface.blit(self.f_text.render(fit(detail, self.f_text, w), True,
+                                        self.steam.accent if f["same"] else DIM), (x, rect.y + 46))
+        buttons = [("Ouvrir la discussion sur le PC", ("chat", f["id"]))]
+        if f["game"]:
+            buttons.append(("Rejoindre sa partie", ("join", f["id"])))
+        y = rect.y + 80
+        for label, value in buttons:
+            btn = pygame.Rect(x, y, w, 52)
+            pygame.draw.rect(surface, self.steam.accent, btn, border_radius=10)
+            t = self.f_text.render(label, True, DARK)
+            surface.blit(t, t.get_rect(center=btn.center))
+            self._zones.append((btn, "friend_action", value))
+            y += 60
+        notice = self.notice[0] if time.monotonic() - self.notice[1] < 4 else ""
+        hint = notice or "Inviter dans ton jeu : depuis le jeu (overlay Steam, Maj+Tab)."
+        for line in wrap_text(hint, self.f_small, w, 2):
+            surface.blit(self.f_small.render(line, True, WHITE if notice else DIM), (x, y + 2))
+            y += 20
+        back = pygame.Rect(x, rect.bottom - 54, w, 44)
+        card(surface, back)
+        t = self.f_text.render("Retour à la liste", True, WHITE)
+        surface.blit(t, t.get_rect(center=back.center))
+        self._zones.append((back, "friend", ""))
 
     # ---------------------------------------------------------------- Captures
     def _tab_captures(self, surface, s, live) -> None:

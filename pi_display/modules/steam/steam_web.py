@@ -13,6 +13,8 @@ en cas d'échec, jamais d'exception : toujours appelés hors boucle de rendu.
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,10 +25,48 @@ API = "https://api.steampowered.com"
 CDN = "https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/{name}"
 GUIDE_URL = "https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
 
-# Statuts Steam (personastate) -> état écrit ; 0 = hors ligne.
-PERSONA = {1: "en ligne", 2: "occupé", 3: "absent", 4: "absent", 5: "en ligne", 6: "en ligne"}
+# Statuts Steam (personastate) -> état écrit.
+PERSONA = {0: "hors ligne", 1: "en ligne", 2: "occupé", 3: "absent", 4: "absent", 5: "en ligne",
+           6: "en ligne"}
 GUIDE_FILE_TYPES = (9, 10)       # EWorkshopFileType : guide web, guide intégré
 ALL_GUIDES = 10                  # EPublishedFileInfoMatchingFileType « tous les guides »
+GUIDES_FETCHED = 60              # guides lus (les mieux notés) avant le filtre de langue
+
+# Langue d'un guide. ⚠️ Le champ `language` de Steam (ELanguage : 0 anglais, 2 français)
+# est peu fiable (beaucoup de guides russes/espagnols restent à 0) : on écarte aussi
+# les écritures non latines et les textes où dominent des mots d'une autre langue.
+STEAM_LANGS = {0: "en", 2: "fr"}
+STOPWORDS = {
+    "fr": {"le", "la", "les", "des", "du", "et", "pour", "avec", "une", "un", "tous", "toutes",
+           "comment", "obtenir", "succès", "carte", "où", "trouver", "est", "dans", "sur"},
+    "en": {"the", "and", "guide", "how", "to", "all", "with", "for", "of", "your", "get", "map",
+           "achievements", "achievement", "complete", "completion", "walkthrough", "in", "every"},
+    "es": {"de", "del", "los", "las", "para", "cómo", "como", "guía", "logros", "todos", "si",
+           "eres", "señor", "ubicaciones", "conseguir", "alma", "fácil", "y", "el", "en", "con"},
+    "pt": {"conquistas", "guia", "todas", "os", "das", "dos", "com", "não", "você", "uma", "em"},
+    "de": {"und", "der", "die", "das", "für", "mit", "alle", "erfolge", "anleitung", "ist"},
+    "it": {"il", "gli", "della", "per", "tutti", "trofei", "obiettivi", "guida"},
+}
+NON_LATIN = re.compile(r"[\u0370-\u03ff\u0400-\u052f\u0590-\u06ff\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+WORD = re.compile(r"[a-zà-öø-ÿ]+")
+
+
+def guide_language(title: str, desc: str, steam_lang: int) -> str:
+    """« fr », « en », ou autre (« es », « ru »…) d'après le texte et le champ Steam."""
+    text = f"{title} {desc}"
+    if NON_LATIN.search(text):
+        return "autre"
+    declared = STEAM_LANGS.get(steam_lang, "autre")
+    if declared == "autre":
+        return declared
+    words = WORD.findall(text.lower())
+    scores = {lang: sum(w in stop for w in words) for lang, stop in STOPWORDS.items()}
+    best = max(scores, key=scores.get)
+    if scores[best] == 0:
+        return declared                      # rien de parlant (« Hallownest Map ») : on croit Steam
+    if best in ("fr", "en") and scores[best] >= scores.get(declared, 0):
+        return best
+    return declared if scores[declared] >= scores[best] else best
 
 
 def http_get(url: str, timeout: float = 8.0) -> bytes | None:
@@ -107,30 +147,45 @@ def parse_friend_ids(data) -> list[str]:
             if f.get("steamid")]
 
 
+def clean_name(name: str) -> str:
+    """Pseudo sans emojis ni symboles : la police de l'écran les dessine en carrés vides."""
+    kept = "".join(c for c in name if not (unicodedata.category(c) in ("So", "Sk", "Cs", "Co", "Cn")
+                                           or 0x2190 <= ord(c) <= 0x2BFF or ord(c) >= 0x1F000))
+    return " ".join(kept.split()) or "?"
+
+
+FRIEND_SECTIONS = ("Sur ce jeu", "En jeu", "En ligne", "Absents", "Hors ligne")
+
+
 def parse_friends(data, appid: int) -> list[dict]:
-    """Amis connectés : même jeu d'abord, puis en jeu, puis en ligne, puis absents."""
+    """Tous les amis : même jeu d'abord, puis en jeu, en ligne, absents, hors ligne
+    (`rank` = index dans FRIEND_SECTIONS)."""
     out = []
     for p in ((data or {}).get("response") or {}).get("players") or []:
         state = int(p.get("personastate") or 0)
-        if not state:
-            continue
         game_id = int(p.get("gameid") or 0)
-        out.append({"name": p.get("personaname") or "?", "state": PERSONA.get(state, "en ligne"),
-                    "game": p.get("gameextrainfo") or "", "same": game_id == appid,
-                    "rank": 0 if game_id == appid else 1 if game_id else 2 if state in (1, 5, 6) else 3})
+        rank = (0 if game_id == appid else 1 if game_id else 4 if not state
+                else 2 if state in (1, 5, 6) else 3)
+        out.append({"id": str(p.get("steamid") or ""), "name": clean_name(p.get("personaname") or "?"),
+                    "state": PERSONA.get(state, "en ligne"), "game": p.get("gameextrainfo") or "",
+                    "same": game_id == appid, "rank": rank})
     out.sort(key=lambda f: (f["rank"], f["name"].lower()))
     return out
 
 
-def parse_guides(data) -> list[dict]:
+def parse_guides(data, languages=("fr", "en")) -> list[dict]:
+    """Guides dans `languages` (les mieux notés d'abord, comme Steam les renvoie)."""
     rows = ((data or {}).get("response") or {}).get("publishedfiledetails") or []
     out = []
     for r in rows:
         if r.get("file_type") not in GUIDE_FILE_TYPES or not r.get("title"):
             continue
+        lang = guide_language(r["title"], r.get("short_description") or "", int(r.get("language") or 0))
+        if languages and lang not in languages:
+            continue
         votes = r.get("vote_data") or {}
         up, down = int(votes.get("votes_up") or 0), int(votes.get("votes_down") or 0)
-        out.append({"id": str(r.get("publishedfileid")), "title": r["title"].strip(),
+        out.append({"id": str(r.get("publishedfileid")), "title": r["title"].strip(), "lang": lang,
                     "desc": (r.get("short_description") or "").strip(),
                     "positive": round(100 * up / (up + down)) if up + down else None,
                     "favorites": int(r.get("lifetime_favorited") or r.get("favorited") or 0)})
@@ -139,8 +194,9 @@ def parse_guides(data) -> list[dict]:
 
 # ------------------------------------------------------------------ appels
 class SteamWeb:
-    def __init__(self, api_key: str = ""):
+    def __init__(self, api_key: str = "", guide_languages=("fr", "en")):
         self.key = api_key
+        self.guide_languages = tuple(guide_languages)
 
     @property
     def has_key(self) -> bool:
@@ -193,8 +249,8 @@ class SteamWeb:
         if not self.key:
             return None
         return parse_guides(self._api("IPublishedFileService/QueryFiles/v1/", query_type=0, appid=appid,
-                                      filetype=ALL_GUIDES, numperpage=8, return_vote_data=1,
-                                      return_short_description=1))
+                                      filetype=ALL_GUIDES, numperpage=GUIDES_FETCHED, return_vote_data=1,
+                                      return_short_description=1), self.guide_languages)
 
     @staticmethod
     def image(url: str) -> bytes | None:

@@ -45,8 +45,28 @@ def test_amis_tries_et_etat_ecrit():
         {"personaname": "Absent", "personastate": 0},
         {"personaname": "Sam", "personastate": 1}]}}
     friends = steam_web.parse_friends(data, 367520)
-    assert [f["name"] for f in friends] == ["Léa", "Hugo", "Sam", "Zoé"]
+    assert [f["name"] for f in friends] == ["Léa", "Hugo", "Sam", "Zoé", "Absent"]
     assert friends[0]["same"] and friends[3]["state"] == "absent"
+    assert friends[4]["state"] == "hors ligne" and friends[4]["rank"] == 4     # en bas de la liste
+
+
+@pytest.mark.parametrize("title, desc, lang, expected", [
+    ("112% Completion Walkthrough with Maps", "", 0, "en"),
+    ("Hallownest Map", "", 0, "en"),
+    ("Guide complet des succès", "", 0, "fr"),
+    ("Как пройти за 5 часов", "", 0, "autre"),            # écriture non latine déclarée « anglais »
+    ("Como conseguir novia si eres jugador", "", 0, "es"),  # espagnol déclaré « anglais »
+    ("El real Excel de 112%", "", 5, "autre"),
+    ("Tous les emplacements des larves", "", 2, "fr"),
+])
+def test_langue_des_guides(title, desc, lang, expected):
+    assert steam_web.guide_language(title, desc, lang) == expected
+
+
+def test_pseudo_sans_emoji():
+    assert steam_web.clean_name("Cara \U0001F338") == "Cara"
+    assert steam_web.clean_name("Zoé ★ 92") == "Zoé 92"
+    assert steam_web.clean_name("\U0001F525") == "?"
 
 
 def test_guides_filtres_et_note():
@@ -56,7 +76,7 @@ def test_guides_filtres_et_note():
         {"file_type": 0, "publishedfileid": "2", "title": "Un mod"},
         {"file_type": 10, "publishedfileid": "3", "title": "Larves", "vote_data": {}}]}}
     guides = steam_web.parse_guides(data)
-    assert [g["id"] for g in guides] == ["1", "3"]
+    assert [g["id"] for g in guides] == ["1", "3"] and guides[0]["lang"] == "en"
     assert guides[0]["title"] == "Guide 112 %" and guides[0]["positive"] == 97
     assert guides[1]["positive"] is None
 
@@ -149,6 +169,37 @@ def test_ecran_du_jeu_onglets(app, monkeypatch):
     tabs = [rect for rect, kind, _ in screen._zones if kind == "tab"]
     screen.handle_touch(tabs[1].center)
     assert screen.tab == "perf"
+
+
+def test_liste_d_amis_deroulante_et_fiche(app, monkeypatch):
+    steam = app.modules["steam"]
+    monkeypatch.setattr(steam, "_load_art", lambda appid: None)
+    push(app, type="_connected")
+    push(app, **_steam_msg({"appId": 1, "name": "X", "startedAt": time.time() - 60}))
+    time.sleep(0.2)
+    steam.session.friends = [{"id": str(i), "name": f"Ami {i}", "state": "hors ligne" if i > 2 else "en ligne",
+                              "game": "X" if i == 0 else "", "same": i == 0, "rank": 0 if i == 0 else 2 if i <= 2 else 4}
+                             for i in range(12)]
+    screen = app.screens["steam"]
+    screen.show_tab("amis")
+    surface = pygame.Surface((800, 480))
+    screen.draw(surface)
+    down = [(r, v) for r, k, v in screen._zones if k == "scroll"]
+    assert down and down[-1][1][1] > 0                       # il reste des amis plus bas
+    screen.handle_touch(down[-1][0].center)
+    assert screen.friend_top > 0
+    screen.friend_top = 0
+    screen.draw(surface)
+    first = next(r for r, k, v in screen._zones if k == "friend" and v == "0")
+    screen.handle_touch(first.center)                        # fiche de l'ami sur le même jeu
+    screen.draw(surface)
+    actions = [v for _r, k, v in screen._zones if k == "friend_action"]
+    assert actions == [("chat", "0"), ("join", "0")]
+    sent = []
+    monkeypatch.setattr(app.server, "send", lambda obj: sent.append(obj) or True)
+    rect = next(r for r, k, v in screen._zones if k == "friend_action" and v[0] == "chat")
+    screen.handle_touch(rect.center)
+    assert sent == [{"type": "steam_friend", "action": "chat", "steamId": "0"}]
 
 
 @pytest.mark.parametrize("line, util, vram", [

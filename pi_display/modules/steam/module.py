@@ -42,7 +42,7 @@ class SteamModule(Module):
     def __init__(self, app):
         super().__init__(app)
         cfg = app.config.get("steam", {})
-        self.web = SteamWeb(load_steam_key())
+        self.web = SteamWeb(load_steam_key(), cfg.get("guide_languages", ["fr", "en"]))
         self.config_steam_id = str(cfg.get("steam_id", "")).strip()
         self.home_veil = float(cfg.get("home_veil", 0.3))
         self.screen_veil = float(cfg.get("screen_veil", 0.55))
@@ -283,6 +283,13 @@ class SteamModule(Module):
     def open_screen(self) -> None:
         self.app.manual_screen = "steam"
         self.app.set_screen("steam")
+
+    def friend_action(self, action: str, steam_id: str) -> bool:
+        """`chat` = fenêtre de discussion Steam sur le PC ; `join` = rejoindre sa partie.
+        (Inviter dans un jeu n'existe pas hors du jeu : seul le jeu peut le faire.)"""
+        if not self.app.agent_connected or action not in ("chat", "join") or not steam_id.isdigit():
+            return False
+        return bool(self.app.server.send({"type": "steam_friend", "action": action, "steamId": steam_id}))
 
     def open_guide(self, guide_id: str) -> bool:
         if not self.app.agent_connected:

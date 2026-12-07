@@ -7,7 +7,8 @@ s'il change) : perfs relevées toutes les `PERF_SECONDS` pendant le jeu.
 
 Requêtes du Pi : `steam_shot_request{name}` → `steam_shot{name, jpeg}` (capture
 réduite en JPEG base64) ; `steam_open{url}` → ouvre un guide dans le navigateur de
-Steam (`steam://openurl/…`, liens steamcommunity.com seulement).
+Steam (`steam://openurl/…`, liens steamcommunity.com seulement) ; `steam_friend{action,
+steamId}` → discussion (`chat`) ou rejoindre sa partie (`join`) dans le client Steam.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from sources.base import Source
 PERF_SECONDS = 2.0
 SHOT_SIZE = (960, 540)
 OPEN_PREFIX = "https://steamcommunity.com/"
+FRIEND_URLS = {"chat": "steam://friends/message/{id}", "join": "steam://friends/joingame/{id}"}
 
 
 class SteamSource(Source):
@@ -58,6 +60,15 @@ class SteamSource(Source):
             name = os.path.basename(str(message.get("name") or ""))
             if name in {s["name"] for s in self._shots}:
                 threading.Thread(target=self._send_shot, args=(name, sender), daemon=True).start()
+            return True
+        if kind == "steam_friend":
+            sid, action = str(message.get("steamId") or ""), message.get("action")
+            if sid.isdigit() and action in FRIEND_URLS:
+                try:
+                    os.startfile(FRIEND_URLS[action].format(id=sid))
+                    print(f"[steam] Ami : {action}")
+                except OSError as exc:
+                    print(f"[steam] Action impossible : {exc}")
             return True
         if kind == "steam_open":
             url = str(message.get("url") or "")
