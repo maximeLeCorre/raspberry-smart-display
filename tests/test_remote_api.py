@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 
+import pygame
 import pytest
 
 import app as app_module
@@ -193,6 +194,28 @@ def test_choix_de_depart(app, monkeypatch):
     app.modules["league"].tick()
     assert [a["category"] for a in sent] == ["CHAMP_CHOICE"]
     assert sent[0]["alert"]["body"] == "Briar"
+
+
+def test_choix_au_toucher_sur_l_ecran(app):
+    push(app, type="_connected")
+    push(app, type="set_screen", screen="champselect")
+    push(app, type="data", screen="champselect", payload=CHAMPSELECT)
+    time.sleep(0.1)
+    screen = app.screens["champselect"]
+    screen.draw(pygame.Surface((800, 480)))
+    # Choix de départ seul (pas de banc) : un toucher = verrouillé.
+    assert [a for _, a, _ in screen._champ_rects] == ["pick"]
+    screen.handle_touch(screen._champ_rects[0][0].center)
+    assert {"type": "lcu_action", "action": "pick", "championId": 233} in app.sent
+    # Choix fait : ton champion, le banc (toucher = échange) et Relancer.
+    screen.update_data(dict(CHAMPSELECT, choices=[]))
+    app.agent_data["champselect"] = dict(CHAMPSELECT, choices=[])
+    screen.draw(pygame.Surface((800, 480)))
+    swap = next(r for r, a, _ in screen._champ_rects if a == "swap")
+    screen.handle_touch(swap.center)
+    assert {"type": "lcu_action", "action": "swap", "championId": 22} in app.sent
+    screen.handle_touch(screen._reroll_rect.center)
+    assert {"type": "lcu_action", "action": "reroll"} in app.sent
 
 
 def test_accueil_lobby_et_jouer(app):

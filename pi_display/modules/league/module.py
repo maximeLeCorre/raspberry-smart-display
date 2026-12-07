@@ -844,27 +844,37 @@ class LeagueModule(Module):
             self.lcu_action("cancel_queue")
             return 200, {"ok": True}
         if action in ("swap", "reroll", "pick"):
-            if screen != "champselect":
-                return 409, {"ok": False, "error": "pas en sélection"}
-            cs = data.get("champselect") or {}
-            if action == "reroll":
-                if not cs.get("rerolls"):
-                    return 409, {"ok": False, "error": "plus de relance"}
-                self.lcu_action("reroll")
-                return 200, {"ok": True}
             try:
                 cid = int(body.get("championId") or 0)
             except (TypeError, ValueError):
                 cid = 0
-            if action == "pick":   # choix de départ (2-3 champions)
-                if cid not in {c.get("championId") for c in cs.get("choices", [])}:
-                    return 409, {"ok": False, "error": "choix terminé"}
-                self.app.server.send({"type": "lcu_action", "action": "pick", "championId": cid})
-                return 200, {"ok": True}
-            if cid not in {c.get("championId") for c in cs.get("bench", [])}:
-                return 409, {"ok": False, "error": "champion plus sur le banc"}
-            self.app.server.send({"type": "lcu_action", "action": "swap", "championId": cid})
+            error = self.champ_select_action(action, cid)
+            if error:
+                return 409, {"ok": False, "error": error}
             return 200, {"ok": True}
+        return None
+
+    def champ_select_action(self, action: str, champion_id: int = 0) -> str | None:
+        """Choix de départ (`pick`), banc (`swap`) ou relance (`reroll`), **vérifié
+        sur la sélection courante** puis envoyé à l'agent ; renvoie l'erreur, None
+        si envoyé. Commun à l'écran de sélection et à la montre."""
+        if self.app.network_screen != "champselect":
+            return "pas en sélection"
+        cs = self.app.agent_data.get("champselect") or {}
+        if action == "reroll":
+            if not cs.get("rerolls"):
+                return "plus de relance"
+            self.lcu_action("reroll")
+            return None
+        if action == "pick":   # choix de départ (2-3 champions)
+            if champion_id not in {c.get("championId") for c in cs.get("choices", [])}:
+                return "choix terminé"
+        elif action == "swap":
+            if champion_id not in {c.get("championId") for c in cs.get("bench", [])}:
+                return "champion plus sur le banc"
+        else:
+            return "action inconnue"
+        self.app.server.send({"type": "lcu_action", "action": action, "championId": champion_id})
         return None
 
     def _client_action(self, action: str, body: dict, home: dict) -> tuple[int, dict]:

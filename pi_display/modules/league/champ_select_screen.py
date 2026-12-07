@@ -13,6 +13,11 @@ lu dans le store (`LeagueModule.champion_records`). Boutons de période
 depuis toujours (réglage gardé dans watch.db).
 Écrit, jamais la couleur seule : « 64 % » + « 7V 4D » / « 11 p. », « jamais joué ».
 
+On choisit aussi au toucher (`LeagueModule.champ_select_action`, mêmes
+vérifications que la montre) : ARAM Chaos = d'abord le **choix de départ** seul,
+en grand (toucher = verrouillé) ; ensuite ton
+champion + le **banc** (toucher = échange) + **Relancer** s'il en reste.
+
 Données reçues (payload) :
     {"phase": "champselect",
      "players": [{"cellId", "summonerId", "puuid", "championId",
@@ -26,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import io
+import time
 
 import pygame
 
@@ -49,6 +55,9 @@ PANEL_W = 783 - PANEL_X
 WR_ICON = 44
 WR_CELL_H = 82
 WR_PER_ROW = 5
+CHOICE_ICON = 64
+CHOICE_CELL_H = 128
+PENDING_SECONDS = 5       # « Demandé… » tant que l'agent n'a pas confirmé
 
 GOLD = (210, 175, 95)
 WHITE = (235, 235, 240)
@@ -126,21 +135,31 @@ class ChampSelectScreen(Screen):
         self._records: dict[int, tuple[int, int]] = {}
         self._top: list[dict] = []           # tes plus joués (draft : pas de banc)
         self._records_key = None
+        self.rerolls = 0
+        self._champ_rects: list[tuple[pygame.Rect, str, int]] = []   # (zone, action, id)
+        self._reroll_rect: pygame.Rect | None = None
+        self._pending: tuple[str, float] | None = None   # (texte, depuis)
 
     def enter(self) -> None:
         self._last_state = None
+        self._pending = None
         # Nouvelle session : on pourra re-demander les icônes encore manquantes.
         self.icons.forget_requests()
         self._splash_requested.clear()
 
     def update_data(self, payload: dict) -> None:
+        old = (self._my_champion_id(), tuple(c.get("championId") for c in self.choices))
         self.players = payload.get("players", self.players)
         self.timer = payload.get("timer", self.timer)
         self.bans = payload.get("bans", self.bans)
         self.bench = payload.get("bench", self.bench)
         self.choices = payload.get("choices", self.choices)
+        self.rerolls = payload.get("rerolls", self.rerolls) or 0
         self.queue_id = payload.get("queueId", self.queue_id) or 0
         self.game_mode = payload.get("gameMode", self.game_mode) or ""
+        # Champion ou choix changés : la demande a abouti (ou n'a plus lieu d'être).
+        if old != (self._my_champion_id(), tuple(c.get("championId") for c in self.choices)):
+            self._pending = None
 
     def set_player_info(self, puuid: str, info: dict) -> None:
         self.player_info[puuid] = info
@@ -160,6 +179,13 @@ class ChampSelectScreen(Screen):
             if rect.collidepoint(pos):
                 self.league.toggle_winrate_period(days)
                 self._last_state = None
+                return None
+        if self._reroll_rect and self._reroll_rect.collidepoint(pos):
+            self._send("reroll", 0, "Relance demandée…")
+            return None
+        for rect, action, cid in self._champ_rects:
+            if rect.collidepoint(pos):
+                self._touch_champion(action, cid)
                 return None
         for rect, player in self._rows:
             if rect.collidepoint(pos):
@@ -182,6 +208,31 @@ class ChampSelectScreen(Screen):
                 return None
         return None
 
+    def _touch_champion(self, action: str, cid: int) -> None:
+        name = self._champion_name(cid)
+        verb = "Verrouillage" if action == "pick" else "Échange"
+        self._send(action, cid, f"{verb} : {name}…")
+
+    def _send(self, action: str, cid: int, text: str) -> None:
+        error = self.league.champ_select_action(action, cid)
+        self._pending = ((f"Impossible : {error}" if error else text), time.monotonic())
+        self._last_state = None
+
+    def _pending_text(self) -> str:
+        if self._pending and time.monotonic() - self._pending[1] < PENDING_SECONDS:
+            return self._pending[0]
+        return ""
+
+    def _champion_name(self, cid: int) -> str:
+        for c in self.choices + self.bench:
+            if c.get("championId") == cid:
+                return c.get("championName") or "?"
+        return "?"
+
+    def _my_champion_id(self) -> int:
+        me = next((p for p in self.players if p.get("isSelf")), None) or {}
+        return me.get("championId") or 0
+
     # --------------------------------------------------------------- rendu
     def _signature(self):
         sel = self.selected_puuid
@@ -195,6 +246,7 @@ class ChampSelectScreen(Screen):
             tuple(c.get("championId") for c in self.bench),
             tuple(c.get("championId") for c in self.choices),
             self._refresh_records(),
+            self.rerolls, self._pending_text(),
         )
 
     def _refresh_records(self):
@@ -281,6 +333,8 @@ class ChampSelectScreen(Screen):
 
         x = panel.x + 14
         self._period_rects = []
+        self._champ_rects = []
+        self._reroll_rect = None
 
         if not self.selected_puuid:
             self._draw_winrate(surface, panel)
@@ -339,8 +393,10 @@ class ChampSelectScreen(Screen):
         y += 22
 
         if self.choices:
-            surface.blit(self.font_small.render("Choix de départ", True, GREY), (x, y))
-            y = self._draw_champ_cells(surface, x, y + 20, w, self.choices[:WR_PER_ROW], None)
+            # ARAM Chaos : d'abord le choix de départ, seul et en grand.
+            surface.blit(self.font_small.render("Choisis ton champion · touche-le",
+                                                True, GREY), (x, y))
+            y = self._draw_choices(surface, x, y + 22, w)
         else:
             me = next((p for p in self.players if p.get("isSelf")), None) or {}
             cid = me.get("championId") or 0
@@ -352,13 +408,25 @@ class ChampSelectScreen(Screen):
                              (x + 50, y + 1))
                 surface.blit(self.font_small.render(f"{rate} · {detail}", True, rate_color(rec)),
                              (x + 50, y + 24))
+            if self.rerolls:
+                self._reroll_rect = pygame.Rect(x + w - 104, y + 2, 104, 38)
+                pygame.draw.rect(surface, (28, 40, 64), self._reroll_rect, border_radius=6)
+                pygame.draw.rect(surface, GOLD, self._reroll_rect, width=2, border_radius=6)
+                t = self.font_small.render(f"Relancer ({self.rerolls})", True, WHITE)
+                surface.blit(t, t.get_rect(center=self._reroll_rect.center))
+            if cid or self._reroll_rect:
                 y += 50
 
-        if self.bench:
+        pending = self._pending_text()
+        if pending:
+            surface.blit(self.font_small.render(pending, True, GOLD), (x, y))
+            y += 24
+
+        if self.bench and not self.choices:
             best = self._best(self.bench)
-            surface.blit(self.font_small.render("Banc · % de victoires", True, GREY), (x, y))
-            rows = 1 if self.choices else 2           # avec le choix de départ : 1 rangée
-            y = self._draw_champ_cells(surface, x, y + 20, w, self.bench[:rows * WR_PER_ROW], best)
+            surface.blit(self.font_small.render("Banc · touche pour prendre", True, GREY), (x, y))
+            y = self._draw_champ_cells(surface, x, y + 20, w, self.bench[:2 * WR_PER_ROW], best,
+                                       action="swap")
             if best is not None and y + 18 < panel.bottom:
                 wins, games = self._records[best["championId"]]
                 txt = (f"Meilleur : {best.get('championName') or '?'}, "
@@ -405,13 +473,43 @@ class ChampSelectScreen(Screen):
                 scored.append((wins / games, games, c))
         return max(scored, key=lambda s: (s[0], s[1]))[2] if scored else None
 
-    def _draw_champ_cells(self, surface, x, y, w, champs, best) -> int:
-        """Grille d'icônes + winrate écrit ; renvoie le y sous la grille."""
+    def _draw_choices(self, surface, x, y, w) -> int:
+        """Choix de départ (2-3) en grand : icône, nom, winrate."""
+        choices = self.choices[:3]
+        cell_w = w // 3
+        x0 = x + (w - cell_w * len(choices)) // 2
+        best = self._best(choices)
+        for i, champ in enumerate(choices):
+            cid = champ.get("championId") or 0
+            cx = x0 + i * cell_w + cell_w // 2
+            cell = pygame.Rect(cx - cell_w // 2 + 3, y, cell_w - 6, CHOICE_CELL_H)
+            icon_rect = pygame.Rect(cx - CHOICE_ICON // 2, y + 6, CHOICE_ICON, CHOICE_ICON)
+            self._blit_champ(surface, champ, icon_rect)
+            if champ is best:
+                pygame.draw.rect(surface, GOLD, icon_rect.inflate(6, 6), width=3)
+            name = self.font_tiny.render(champ.get("championName") or "?", True, WHITE)
+            surface.blit(name, name.get_rect(midtop=(cx, icon_rect.bottom + 4)))
+            rec = self._records.get(cid)
+            rate, _ = record_text(rec)
+            games = (rec or (0, 0))[1]
+            r = self.font_small.render(rate, True, rate_color(rec))
+            surface.blit(r, r.get_rect(midtop=(cx, icon_rect.bottom + 20)))
+            g = self.font_tiny.render(f"{games} p." if games else "jamais", True, FAINT)
+            surface.blit(g, g.get_rect(midtop=(cx, icon_rect.bottom + 38)))
+            self._champ_rects.append((cell, "pick", cid))
+        return y + CHOICE_CELL_H + 4
+
+    def _draw_champ_cells(self, surface, x, y, w, champs, best, action="") -> int:
+        """Grille d'icônes + winrate écrit ; renvoie le y sous la grille.
+        `action` : cellules touchables (« swap » = banc)."""
         cell_w = w // WR_PER_ROW
         for i, champ in enumerate(champs):
             cid = champ.get("championId") or 0
             cx = x + (i % WR_PER_ROW) * cell_w + cell_w // 2
             cy = y + (i // WR_PER_ROW) * WR_CELL_H
+            if action:
+                self._champ_rects.append(
+                    (pygame.Rect(cx - cell_w // 2, cy - 3, cell_w, WR_CELL_H - 2), action, cid))
             icon_rect = pygame.Rect(cx - WR_ICON // 2, cy, WR_ICON, WR_ICON)
             self._blit_champ(surface, champ, icon_rect)
             if best is not None and champ is best:
