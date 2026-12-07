@@ -47,8 +47,39 @@ class Session:
         self.guides: list[dict] | None = None
         self.gpu_max: float | None = None
         self.shots: list[dict] = []             # [{name, at}] du plus récent au plus ancien
+        self.news: list[dict] | None = None     # annonces officielles du jeu
+        self.since = 0.0                        # fin de la session précédente (0 = inconnue)
+        self.arrivals: dict[str, tuple[str, float]] = {}   # ami arrivé sur le jeu : (nom, quand)
+        self._same_seen: set[str] | None = None
         self.due: dict[str, float] = {}         # prochain rafraîchissement par donnée
         self.tried: set[str] = set()            # données déjà demandées au moins une fois
+
+    RECENT_DAYS = 7          # sans session précédente connue : « récent » = 7 derniers jours
+
+    def is_new(self, item: dict) -> bool:
+        """Annonce parue depuis ta dernière session (ou ces 7 jours, faute de mieux)."""
+        since = self.since or (self.started - self.RECENT_DAYS * 86400)
+        return item["date"] > since
+
+    def new_news(self) -> list[dict]:
+        return [n for n in self.news or [] if self.is_new(n)]
+
+    def friend_arrivals(self, friends: list[dict], now: float) -> list[dict]:
+        """Amis passés sur ce jeu depuis le relevé précédent (le 1er relevé ne compte pas :
+        ceux qui y jouaient déjà ne « viennent » pas de le lancer)."""
+        same = {f["id"]: f for f in friends if f["same"] and f["id"]}
+        before, self._same_seen = self._same_seen, set(same)
+        if before is None:
+            return []
+        new = [same[i] for i in same if i not in before]
+        for f in new:
+            self.arrivals[f["id"]] = (f["name"], now)
+        return new
+
+    def recent_arrival(self, now: float, window: float = 600) -> str:
+        """Nom du dernier ami arrivé sur le jeu il y a moins de `window` s, sinon ""."""
+        recent = [(t, n) for n, t in self.arrivals.values() if now - t < window]
+        return max(recent)[1] if recent else ""
 
     def duration(self, now: float | None = None) -> float:
         return (self.ended or now or time.time()) - self.started

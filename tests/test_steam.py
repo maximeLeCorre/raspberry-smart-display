@@ -139,6 +139,59 @@ def test_onglet_succes_navigation(app, monkeypatch):
     screen.draw(surface)
 
 
+def test_actus_officielles_et_texte_propre():
+    data = {"appnews": {"newsitems": [
+        {"gid": "1", "title": "Patch 1.5 Now Live", "date": 200, "feedname": "steam_community_announcements",
+         "tags": ["patchnotes"], "contents": "[h2]Patch Notes[/h2][list][*][p]Fixed a bug[/p][*]Added &amp; more[/list]"
+                                              "[img]{STEAM_CLAN_IMAGE}/x.png[/img]"},
+        {"gid": "2", "title": "Article de presse", "date": 300, "feedname": "pcgamer", "contents": "x"},
+        {"gid": "3", "title": "Soldes", "date": 100, "feedname": "steam_community_announcements", "contents": "<p>Hi</p>"}]}}
+    news = steam_web.parse_news(data)
+    assert [n["id"] for n in news] == ["1", "3"]                 # officielles seulement, récentes d'abord
+    assert news[0]["kind"] == "Notes de mise à jour" and news[1]["kind"] == "Annonce"
+    assert news[0]["text"] == "Patch Notes\n• Fixed a bug\n• Added & more"
+
+
+def test_actus_nouvelles_depuis_la_derniere_session():
+    s = Session(1, "Jeu", started=10 * 86400)
+    s.news = [{"date": 9 * 86400 + 5}, {"date": 8 * 86400}, {"date": 1 * 86400}]
+    s.since = 9 * 86400                                            # session précédente finie là
+    assert len(s.new_news()) == 1
+    s.since = 0                                                    # jamais vu : 7 derniers jours
+    assert len(s.new_news()) == 2
+
+
+def test_ami_qui_lance_le_meme_jeu():
+    s = Session(1, "Jeu", started=0)
+    lea = {"id": "1", "name": "Léa", "same": True}
+    hugo = {"id": "2", "name": "Hugo", "same": True}
+    assert s.friend_arrivals([lea], now=100) == []                 # 1er relevé : y jouait déjà
+    assert s.friend_arrivals([lea, hugo], now=160) == [hugo]
+    assert s.recent_arrival(now=200) == "Hugo"
+    assert s.recent_arrival(now=160 + 601) == ""                   # passé 10 min
+
+
+def test_notification_montre_ami_arrive(app, monkeypatch):
+    steam = app.modules["steam"]
+    monkeypatch.setattr(steam, "_load_art", lambda appid: None)
+    sent = []
+    monkeypatch.setattr(app.push, "notify", lambda aps, **kw: sent.append(aps))
+    push(app, type="_connected")
+    push(app, **_steam_msg({"appId": 1, "name": "Hollow Knight", "startedAt": time.time() - 60}))
+    time.sleep(0.2)
+    lea = {"id": "1", "name": "Léa", "state": "en ligne", "game": "Hollow Knight", "same": True, "rank": 0}
+    steam._set(1, "friends", [])
+    steam._set(1, "friends", [lea])
+    assert [a["alert"]["title"] for a in sent] == ["Léa a lancé Hollow Knight"]
+    screen = app.screens["steam"]
+    screen.show_tab("actus")
+    steam._set(1, "news", [{"id": "1", "title": "Patch", "date": int(time.time()), "kind": "Annonce",
+                            "text": "\n".join(f"ligne {i}" for i in range(40))}])
+    screen.draw(pygame.Surface((800, 480)))
+    pages = [v for _r, k, v in screen._zones if k == "scroll" and v[0] == "news_line"]
+    assert pages                                                   # texte long : lecture paginée
+
+
 def test_voile_adaptatif_et_accent():
     dark = pygame.Surface((10, 10))
     dark.fill((20, 25, 40))
@@ -206,11 +259,11 @@ def test_ecran_du_jeu_onglets(app, monkeypatch):
     time.sleep(0.2)
     screen = app.screens["steam"]
     surface = pygame.Surface((800, 480))
-    for tab in ("vue", "perf", "succes", "guides", "amis", "captures"):
+    for tab in ("vue", "actus", "perf", "succes", "guides", "amis", "captures"):
         screen.show_tab(tab)
         screen.draw(surface)                       # sans données : messages écrits, pas d'erreur
     tabs = [rect for rect, kind, _ in screen._zones if kind == "tab"]
-    screen.handle_touch(tabs[1].center)
+    screen.handle_touch(tabs[2].center)
     assert screen.tab == "perf"
 
 

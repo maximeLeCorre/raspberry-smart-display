@@ -12,6 +12,7 @@ en cas d'échec, jamais d'exception : toujours appelés hors boucle de rendu.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import unicodedata
@@ -147,6 +148,39 @@ def parse_friend_ids(data) -> list[str]:
             if f.get("steamid")]
 
 
+OFFICIAL_FEED = "steam_community_announcements"
+NEWS_TAGS = {"patchnotes": "Notes de mise à jour"}
+
+
+def clean_bbcode(text: str) -> str:
+    """Texte lisible depuis le BBCode/HTML des annonces Steam (images retirées, puces « • »)."""
+    text = re.sub(r"\[img\].*?\[/img\]|\{STEAM_CLAN_IMAGE\}\S*|\[previewyoutube=[^\]]*\].*?\[/previewyoutube\]",
+                  "", text, flags=re.S | re.I)
+    text = re.sub(r"\[\*\]|<li>", "\n• ", text, flags=re.I)
+    text = re.sub(r"\[/?h[1-6]\]|\[/?p\]|<br\s*/?>|</?p>|</?h[1-6]>", "\n", text, flags=re.I)
+    text = re.sub(r"\[[^\]]{1,40}\]|<[^>]{1,200}>", "", text)
+    text = html.unescape(text).replace("\r", "")
+    lines = [" ".join(line.split()) for line in text.split("\n")]
+    out = "\n".join(lines)
+    out = re.sub(r"•\s*\n+\s*", "• ", out)              # puce collée à son texte
+    out = re.sub(r"\n{2,}(?=• )", "\n", out)              # liste sans ligne vide entre puces
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+def parse_news(data) -> list[dict]:
+    """Annonces **officielles** du jeu (pas les articles de presse relayés), récentes d'abord."""
+    items = ((data or {}).get("appnews") or {}).get("newsitems") or []
+    out = []
+    for n in items:
+        if n.get("feedname") != OFFICIAL_FEED or not n.get("title"):
+            continue
+        tags = [NEWS_TAGS[t] for t in n.get("tags") or [] if t in NEWS_TAGS]
+        out.append({"id": str(n.get("gid") or ""), "title": n["title"].strip(), "date": int(n.get("date") or 0),
+                    "kind": tags[0] if tags else "Annonce", "text": clean_bbcode(n.get("contents") or "")})
+    out.sort(key=lambda n: -n["date"])
+    return out
+
+
 def clean_name(name: str) -> str:
     """Pseudo sans emojis ni symboles : la police de l'écran les dessine en carrés vides."""
     kept = "".join(c for c in name if not (unicodedata.category(c) in ("So", "Sk", "Cs", "Co", "Cn")
@@ -206,6 +240,10 @@ class SteamWeb:
         if self.key:
             params["key"] = self.key
         return get_json(f"{API}/{path}?{urllib.parse.urlencode(params)}")
+
+    def news(self, appid: int) -> list[dict] | None:
+        data = get_json(f"{API}/ISteamNews/GetNewsForApp/v2/?appid={appid}&count=40&maxlength=0&format=json")
+        return None if data is None else parse_news(data)
 
     def appdetails(self, appid: int) -> dict | None:
         return parse_appdetails(appid, get_json(f"{STORE}?appids={appid}&l=french&cc=fr"))

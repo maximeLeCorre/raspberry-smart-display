@@ -1,7 +1,8 @@
 """Images d'un jeu Steam : cache disque + fonds composés + couleur d'accent.
 
 Cache SQLite `steam.db` (jetable, hors sauvegarde : tout se retélécharge) : une
-ligne par (jeu, type) = octets bruts téléchargés. Fond = **fond de la page
+ligne par (jeu, type) = octets bruts téléchargés ; + table `plays` = fin de ta
+dernière session par jeu (actus « nouvelles depuis ta dernière session »). Fond = **fond de la page
 magasin** (`background_raw`, souvent en WebP), à défaut la bannière
 `library_hero`, puis l'en-tête `header`.
 
@@ -31,6 +32,10 @@ CREATE TABLE IF NOT EXISTS art (
     image   BLOB,
     PRIMARY KEY (appid, kind)
 );
+CREATE TABLE IF NOT EXISTS plays (
+    appid   INTEGER PRIMARY KEY,
+    ended   REAL
+);
 """
 
 
@@ -53,6 +58,17 @@ class ArtCache:
         with self._lock:
             self._conn.execute("INSERT OR REPLACE INTO art VALUES (?, ?, ?)",
                                (appid, kind, sqlite3.Binary(image)))
+            self._conn.commit()
+
+    def last_played(self, appid: int) -> float:
+        """Fin de la dernière session de ce jeu (epoch), 0 = jamais vu par le Pi."""
+        with self._lock:
+            row = self._conn.execute("SELECT ended FROM plays WHERE appid = ?", (appid,)).fetchone()
+        return float(row[0]) if row else 0.0
+
+    def set_last_played(self, appid: int, ended: float) -> None:
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO plays VALUES (?, ?)", (appid, ended))
             self._conn.commit()
 
 

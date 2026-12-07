@@ -30,6 +30,7 @@ from modules.steam.steam_web import GUIDE_URL, SteamWeb
 PLAYERS_SECONDS = 120
 ACHIEVEMENTS_SECONDS = 120
 FRIENDS_SECONDS = 60
+NEWS_SECONDS = 30 * 60
 PERF_HISTORY_SECONDS = 30 * 60
 MAX_SHOTS = 8
 SCREEN = (800, 480)
@@ -49,6 +50,7 @@ class SteamModule(Module):
         self.screen_blur = int(cfg.get("screen_blur", 4))
         self.recap_min = float(cfg.get("recap_min_minutes", 5)) * 60
         self.gpu_alert = float(cfg.get("gpu_temp_alert", 85))
+        self.notify_friends = bool(cfg.get("notify_friends", True))
         self.cache = ArtCache()
         self.agent_steam_id = ""
         self.session: Session | None = None     # jeu en cours, sinon None
@@ -136,6 +138,7 @@ class SteamModule(Module):
     def _start_session(self, appid: int, name: str, started: float) -> None:
         print(f"[steam] Jeu lancé : {name or appid} ({appid})")
         self.session = Session(appid, name, started)
+        self.session.since = self.cache.last_played(appid)     # actus « nouvelles » depuis
         self.perf_hist.clear()
         self.shot_images.clear()
         self._shot_requested.clear()
@@ -150,6 +153,7 @@ class SteamModule(Module):
     def _end_session(self, recap: bool) -> None:
         s = self.session
         s.ended = time.time()
+        self.cache.set_last_played(s.appid, s.ended)
         self.session, self.last = None, s
         self.home_art = None          # l'accueil reprend son fond ; l'écran du jeu garde le sien (bilan)
         print(f"[steam] Jeu fermé : {s.name} ({fmt_duration(s.duration())})")
@@ -177,7 +181,19 @@ class SteamModule(Module):
         setattr(s, attr, value)
         if attr == "players":
             s.players_hist.append((time.time(), value))
+        elif attr == "friends":
+            for f in s.friend_arrivals(value, time.time()):
+                self._notify_arrival(s, f)
         self._changed()
+
+    def _notify_arrival(self, s: Session, friend: dict) -> None:
+        """Un ami vient de lancer le même jeu : carte « En jeu » de l'accueil + montre."""
+        print(f"[steam] {friend['name']} a lancé {s.name}")
+        if self.notify_friends:
+            self.app.push.notify({"alert": {"title": f"{friend['name']} a lancé {s.name}",
+                                            "body": "Vous jouez au même jeu"},
+                                  "sound": "default", "category": "FRIEND_INFO"},
+                                 collapse_id=f"steam-{friend['id']}"[:64], ttl=600)
 
     def _set_last(self, s: Session, attr: str, value) -> None:
         if value is not None:
@@ -192,7 +208,8 @@ class SteamModule(Module):
         appid, sid = s.appid, self.steam_id
         jobs = (("players", PLAYERS_SECONDS, lambda: self.web.player_count(appid)),
                 ("ach", ACHIEVEMENTS_SECONDS, lambda: self.web.achievements(appid, sid)),
-                ("friends", FRIENDS_SECONDS, lambda: self.web.friends(appid, sid)))
+                ("friends", FRIENDS_SECONDS, lambda: self.web.friends(appid, sid)),
+                ("news", NEWS_SECONDS, lambda: self.web.news(appid)))
         for attr, every, fn in jobs:
             if now >= s.due.get(attr, 0):
                 s.due[attr] = now + every

@@ -41,7 +41,7 @@ TRACK = (34, 44, 66)
 RETOUR_RECT = pygame.Rect(690, 0, 110, 58)
 LANG_LABELS = {"fr": "FR", "en": "EN"}
 GUIDE_ROWS = 4                  # guides visibles à la fois (▲/▼ pour les autres)
-TABS = [("vue", "Vue"), ("perf", "Perf"), ("succes", "Succès"), ("guides", "Guides"),
+TABS = [("vue", "Vue"), ("actus", "Actus"), ("perf", "Perf"), ("succes", "Succès"), ("guides", "Guides"),
         ("amis", "Amis"), ("captures", "Captures")]
 TAB_Y, TAB_H = 116, 46
 CONTENT = pygame.Rect(12, 174, 776, 294)
@@ -58,6 +58,17 @@ def fit(text: str, font: pygame.font.Font, max_w: int) -> str:
 def gb(v: float) -> str:
     """9.8 -> « 9,8 Go »."""
     return f"{v:.1f} Go".replace(".", ",")
+
+
+def ago(epoch: float, now: float | None = None) -> str:
+    """« aujourd'hui », « hier », « il y a 3 j », sinon la date."""
+    now = now or time.time()
+    days = int((now - epoch) // 86400)
+    if days <= 0:
+        return "aujourd'hui"
+    if days == 1:
+        return "hier"
+    return f"il y a {days} j" if days < 30 else time.strftime("le %d/%m/%y", time.localtime(epoch))
 
 
 def number(n: float | int) -> str:
@@ -189,6 +200,9 @@ class SteamScreen(_SteamBase):
         self.ach_filter = "all"     # onglet Succès : tous / obtenus / à obtenir
         self.ach_sort = "recent"
         self.ach_top = 0
+        self.news_sel = 0           # onglet Actus : annonce ouverte, 1re visible, 1re ligne lue
+        self.news_top = 0
+        self.news_line = 0
         self.shot = 0
         self.notice = ("", 0.0)
         self._zones: list[tuple[pygame.Rect, str, object]] = []
@@ -206,7 +220,7 @@ class SteamScreen(_SteamBase):
         notice = self.notice[0] if time.monotonic() - self.notice[1] < 4 else ""
         return super()._signature() + (self.tab, self.guide, self.guide_top, self.friend_top,
                                        self.friend, self.ach_filter, self.ach_sort, self.ach_top,
-                                       self.shot, notice)
+                                       self.news_sel, self.news_top, self.news_line, self.shot, notice)
 
     # ---------------------------------------------------------------- entrées
     def handle_touch(self, pos):
@@ -223,6 +237,8 @@ class SteamScreen(_SteamBase):
                     self.notice = ("Ouvert sur le PC" if ok else "PC hors ligne", time.monotonic())
                 elif kind == "scroll":
                     setattr(self, value[0], value[1])
+                elif kind == "news":
+                    self.news_sel, self.news_line = value, 0
                 elif kind == "ach_option":
                     setattr(self, value[0], value[1])
                     self.ach_top = 0
@@ -283,7 +299,7 @@ class SteamScreen(_SteamBase):
         cells = [pygame.Rect(CONTENT.x + c * (w + 10), CONTENT.y + r * (h + 10), w, h)
                  for r in range(2) for c in range(2)]
         for rect, fn, tab in zip(cells, (self._card_session, self._card_pc, self._card_online,
-                                         self._card_ach), (None, "perf", "amis", "succes")):
+                                         self._card_ach), ("actus", "perf", "amis", "succes")):
             card(surface, rect)
             fn(surface, rect.inflate(-28, -20), s, live)
             if tab:
@@ -300,7 +316,11 @@ class SteamScreen(_SteamBase):
             line = f"Total sur le jeu : {fmt_duration(total)}"
         else:
             line = "Total sur le jeu : clé Steam ou profil public requis"
-        surface.blit(self.f_small.render(fit(line, self.f_small, r.w), True, DIM), (r.x, r.y + 82))
+        surface.blit(self.f_small.render(fit(line, self.f_small, r.w), True, DIM), (r.x, r.y + 76))
+        new = s.new_news()
+        if new:
+            text = f"Nouveau : {new[0]['title']}"
+            surface.blit(self.f_small.render(fit(text, self.f_small, r.w), True, self.steam.accent), (r.x, r.y + 100))
 
     def _card_pc(self, surface, r, s, live) -> None:
         self._label(surface, "PC", r.topleft)
@@ -337,7 +357,9 @@ class SteamScreen(_SteamBase):
             line, more = "Amis : clé Steam ou profil public requis", ""
         else:
             same = [f["name"] for f in friends if f["same"]]
-            line = (f"{', '.join(same[:2])} joue{'nt' if len(same) > 1 else ''} aussi" if same
+            arrived = s.recent_arrival(time.time())
+            line = (f"{arrived} vient de lancer le jeu" if arrived
+                    else f"{', '.join(same[:2])} joue{'nt' if len(same) > 1 else ''} aussi" if same
                     else "Aucun ami sur ce jeu")
             others = sum(1 for f in friends if 0 < f["rank"] < 4)      # connectés, hors ce jeu
             more = f"+ {others} ami{'s' if others > 1 else ''} en ligne" if others else ""
@@ -369,6 +391,57 @@ class SteamScreen(_SteamBase):
             ago = fmt_duration(time.time() - last["when"])
             surface.blit(self.f_small.render(fit(f"Dernier : {last['name']} (il y a {ago})", self.f_small, r.w),
                                              True, DIM), (r.x, r.y + 92))
+
+    # ---------------------------------------------------------------- Actus
+    def _tab_actus(self, surface, s, live) -> None:
+        """Annonces officielles du jeu ; « NOUVEAU » = parue depuis ta dernière session."""
+        news = s.news
+        if not news:
+            card(surface, CONTENT)
+            self._message(surface, CONTENT, ["Chargement des actus du jeu…" if "news" not in s.tried
+                                             else "Aucune annonce officielle récente pour ce jeu."])
+            return
+        self.news_sel = min(self.news_sel, len(news) - 1)
+        self.news_top = min(self.news_top, max(0, len(news) - GUIDE_ROWS))
+        n_new = len(s.new_news())
+        head = (f"{n_new} nouvelle{'s' if n_new > 1 else ''} depuis ta dernière session" if s.since and n_new
+                else f"{len(news)} annonces officielles")
+        surface.blit(self.f_small.render(head, True, DIM), (CONTENT.x, CONTENT.y))
+        for row, i in enumerate(range(self.news_top, min(self.news_top + GUIDE_ROWS, len(news)))):
+            item = news[i]
+            rect = pygame.Rect(CONTENT.x, CONTENT.y + 22 + row * 58, 300, 54)
+            on = i == self.news_sel
+            card(surface, rect, self.steam.accent if on else CARD_BORDER)
+            surface.blit(self.f_text.render(fit(item["title"], self.f_text, rect.w - 24), True, WHITE),
+                         (rect.x + 12, rect.y + 8))
+            meta = " · ".join(x for x in ("NOUVEAU" if s.is_new(item) else "", item["kind"], ago(item["date"])) if x)
+            surface.blit(self.f_tiny.render(fit(meta, self.f_tiny, rect.w - 24), True,
+                                            self.steam.accent if s.is_new(item) else DIM), (rect.x + 12, rect.y + 32))
+            self._zones.append((rect, "news", i))
+        self._scroll(surface, pygame.Rect(CONTENT.x, CONTENT.bottom - 40, 300, 40), "news_top",
+                     self.news_top, len(news), GUIDE_ROWS)
+
+        item = news[self.news_sel]
+        panel = pygame.Rect(CONTENT.x + 312, CONTENT.y, CONTENT.w - 312, CONTENT.h)
+        card(surface, panel)
+        x, w, y = panel.x + 14, panel.w - 28, panel.y + 10
+        for line in wrap_text(item["title"], self.f_text, w, 2):
+            surface.blit(self.f_text.render(line, True, WHITE), (x, y))
+            y += 24
+        date = time.strftime("%d/%m/%y", time.localtime(item["date"]))
+        surface.blit(self.f_tiny.render(f"{item['kind']} · {date} ({ago(item['date'])})", True, DIM), (x, y + 2))
+        y += 24
+        lines: list[str] = []
+        for para in (item["text"] or "Pas de texte.").split("\n"):
+            lines += wrap_text(para, self.f_small, w, 60) if para.strip() else [""]
+        per_page = max(1, (panel.bottom - 46 - y) // 21)
+        self.news_line = min(self.news_line, max(0, len(lines) - 1))
+        for line in lines[self.news_line:self.news_line + per_page]:
+            surface.blit(self.f_small.render(line, True, (200, 210, 226)), (x, y))
+            y += 21
+        if len(lines) > per_page:
+            self._scroll(surface, pygame.Rect(panel.x + 8, panel.bottom - 44, panel.w - 16, 38), "news_line",
+                         self.news_line, len(lines), per_page)
 
     # ---------------------------------------------------------------- Perf
     def _tab_perf(self, surface, s, live) -> None:

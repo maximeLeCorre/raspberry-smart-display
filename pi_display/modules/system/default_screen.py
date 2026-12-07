@@ -308,19 +308,24 @@ class DefaultScreen(Screen):
             return None
         from modules.steam.session import fmt_duration
         friends = [f["name"] for f in s.friends or [] if f["same"]]
+        arrived = s.recent_arrival(time.time())
         extra = ("GPU chaud" if self.steam.gpu_hot()
+                 else f"{arrived} vient de lancer le jeu" if arrived
                  else f"{friends[0]} y joue aussi" if friends else "")
+        new = s.new_news()
+        news = ("" if not new else "Nouveau : mise à jour" if new[0]["kind"].startswith("Notes")
+                else "Nouveau : annonce")
         total = (f"de session · {fmt_duration(s.playtime * 60 + s.duration())} au total"
                  if s.playtime is not None else "de session")
         players = f"{s.players:,} joueurs en ligne".replace(",", " ") if s.players is not None else ""
-        return (fmt_duration(s.duration()), total, players, extra, self.steam.theme_version)
+        return (fmt_duration(s.duration()), total, players, extra, news, self.steam.theme_version)
 
     def _draw_game(self, surface, state) -> pygame.Rect:
         """Colonne de gauche : logo du jeu puis carte « En jeu » (écrite)."""
         self.clear_region(surface, GAME_ZONE)
         if state is None:
             return GAME_ZONE
-        duration, total, players, extra, _ = state
+        duration, total, players, extra, news, _ = state
         accent = self._accent(GOLD)
         x, y = GAME_ZONE.x, GAME_ZONE.y + 4
         logo = self.steam.logo_fit(GAME_ZONE.w - 10, 84)
@@ -333,7 +338,7 @@ class DefaultScreen(Screen):
                 surface.blit(t, t.get_rect(midtop=(GAME_ZONE.centerx, y)))
                 y += 28
             y += 10
-        lines = [line for line in (players, extra) if line]
+        lines = [line for line in (players, extra, news) if line]
         card = pygame.Rect(x, y, GAME_ZONE.w, 92 + 24 * len(lines))
         box = pygame.Surface(card.size, pygame.SRCALPHA)
         pygame.draw.rect(box, (8, 12, 20, 200), box.get_rect(), border_radius=12)
@@ -345,7 +350,7 @@ class DefaultScreen(Screen):
         surface.blit(self.font_tile_sub.render(fit_text(total, self.font_tile_sub, card.w - 28), True, DIM),
                      (cx, cy + 54))
         for i, line in enumerate(lines):
-            color = ORANGE if line == "GPU chaud" else WHITE
+            color = ORANGE if line == "GPU chaud" else accent if line == news else WHITE
             surface.blit(self.font_tile_sub.render(fit_text(line, self.font_tile_sub, card.w - 28), True, color),
                          (cx, cy + 82 + 24 * i))
         return GAME_ZONE
