@@ -87,6 +87,7 @@ poll_seconds = 5
 league = true      # League of Legends (file, sélection, partie, après-partie)
 server = true      # supervision + contrôle d'un petit serveur (SSH) — cf. [server]
 transit = true     # prochains trains d'une gare + info trafic (API PRIM IDFM) — cf. [transit]
+steam = true       # jeu Steam lancé sur le PC : accueil à ses couleurs + écran du jeu — cf. [steam]
 # valorant = false  # (exemple futur)
 
 [riot]
@@ -197,6 +198,18 @@ minecraft_port = 25565
 label = "GitHub runner"
 unit = "gh-runner.service"
 use_sudo = true
+
+[steam]
+# Jeu Steam lancé sur le PC (détecté par l'agent) : accueil à ses couleurs (fond de la
+# page magasin, logo, carte « En jeu », tuile du jeu) + écran du jeu à onglets.
+# Clé STEAM_API_KEY dans .env (steamcommunity.com/dev/apikey) pour succès, temps de
+# jeu, amis et guides ; profil Steam aux détails de jeu et amis PUBLICS.
+# steam_id = ""          # SteamID64 ; vide = le compte ouvert sur le PC (envoyé par l'agent)
+home_veil = 0.3          # voile sombre sur le fond de l'accueil (0-0.9)
+screen_veil = 0.55       # voile sur le fond de l'écran du jeu
+screen_blur = 4          # flou du fond de l'écran du jeu (0 = net)
+recap_min_minutes = 5    # bilan à la fermeture du jeu si la session a duré au moins ça
+gpu_temp_alert = 85      # °C : au-delà, « GPU chaud » écrit sur l'accueil et l'écran du jeu
 
 [transit]
 # Écran « Trains » : le Pi interroge lui-même l'API PRIM d'Île-de-France Mobilités.

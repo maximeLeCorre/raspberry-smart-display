@@ -21,13 +21,12 @@ l'activité League of Legends du PC Windows. Tout se teste aussi **sur le PC** (
   (horloge, écran `default`) toujours actif. `app.py`/`main.py` sont **agnostiques du jeu** : la logique d'un jeu vit
   dans son instance `Module(app)` (`app.modules[nom]`, créée avant ses écrans) via les crochets `on_connected`/
   `on_disconnected`/`on_agent_screen`/`route_screen`/`on_message`/`tick` ; League = `modules/league/module.py` (store, synchro, bilan, Jouer).
-- Ajouter : écrans + `Module` (`modules/__init__.py`) [+ `Source` (`sources/__init__.py`) pour un
-  jeu ; un **domaine Pi-only** comme `server` n'a **pas de Source**] + activer en config.
+- Ajouter : écrans + `Module` (`modules/__init__.py`) [+ `Source` (`sources/__init__.py`) pour un jeu ; un **domaine Pi-only** comme `server` n'a **pas de Source**] + activer en config.
 
 ## Commandes (Windows)
 - `python` = stub Store (échoue) → **`py -3.11`** ; venv racine **`.venv`**.
 - Install : `.\.venv\Scripts\python -m pip install -r pi_display\requirements.txt -r pc_agent\requirements.txt`
-- Affichage : `.\.venv\Scripts\python pi_display\main.py --scale 2` · Agent réel : `pc_agent\main.py` ; simu : `--simulate --scenario home|champselect|game|aram|queue|postgame|full`
+- Affichage : `.\.venv\Scripts\python pi_display\main.py --scale 2` · Agent réel : `pc_agent\main.py` ; simu : `--simulate --scenario home|champselect|game|aram|queue|postgame|steam|full`
 - ⚠️ En `--simulate`, l'agent vise **`127.0.0.1`** par défaut (pas l'IP Pi de la config) ; `--host` pour changer.
 - Pas de hot-reload → **relancer** après modif. TLS : `tools/gen_cert.py` + `tls=true` des 2 côtés.
 
@@ -64,7 +63,7 @@ Installer (**admin/UAC**, auto-élévation) : `…\install_pc_agent_autostart.ps
   `weather.py` = Open-Meteo sans clé (`[weather]`) → série **horaire** upsertée dans **`weather.db`** (base vide → rattrapage,
   ~50 j réels) ; `pi_health.py` = /proc local, seuils `[pi_health]` (CPU soutenu). Tout marche PC éteint.
   **Veille douce** (`backlight.py`, `[backlight]`) : PC absent + 5 min sans appui → luminosité baissée (fondu) ; appui = réveil **non transmis** ; écriture sysfs via règle udev (deploy).
-- **league/** : `queue` (ready-check, **bouton Accepter** → `lcu_action`), `champselect` (panneau par défaut = **ton winrate** par champion jouable (le tien, choix, banc ; draft = tes plus joués de la file) dans le mode de la partie (`queueId`/`gameMode` du payload ; KIWI filtré par mode, Faille par file), boutons 7/30/90 j `[lol] winrate_periods` (7 par défaut, re-appui sur l'actif = depuis toujours, gardé dans watch.db clé `winratePeriod`) ; clic joueur → dossier + splash, re-clic = retour), `lol`, `postgame`, `history`.
+- **league/** : `queue` (ready-check, **bouton Accepter** → `lcu_action`), `champselect` (panneau par défaut = **ton winrate** par champion jouable (le tien, choix, banc ; draft = tes plus joués de la file) dans le mode de la partie (`queueId`/`gameMode` du payload ; KIWI filtré par mode, Faille par file), boutons 7/30/90 j `[lol] winrate_periods` (7 par défaut, re-appui sur l'actif = depuis toujours, gardé dans watch.db clé `winratePeriod`) ; **choix au toucher** via `LeagueModule.champ_select_action` (commun avec la montre) : choix de départ ARAM Chaos seul d'abord (toucher = verrouillé, sans validation : voulu), puis banc (toucher = échange) + Relancer ; clic joueur → dossier + splash, re-clic = retour), `lol`, `postgame`, `history`.
 - `LolScreen` : **timers d'objectifs** (Faille only) + **dossier adverse au clic** (`riotId`) ; compteurs extrapolés (agent ~1/s).
 - **`counters`** (**défaut en jeu** via `route_screen` ; TABLEAU → `lol`, ÉCARTS ← `lol`/`postgame`) : compteurs ton équipe/adversaires + **écart** écrit (or/kills/CS/niveau moyen) et tendance
   1 min (courbes testées, **rejetées** par l'user). Direct = message courant + relevé /10 s, or **estimé** (`priceTotal` ; ⚠️ `price` Live =
@@ -100,6 +99,9 @@ Sources : `server_link.py` (paramiko persistant, cmd `clé=valeur` /`poll_second
 plusieurs lignes possibles → `[transit.lines]` ; 2 colonnes par direction (`paris_destinations`), états **écrits** ;
 **pas de tuile** (place libre, Actus via le bandeau) : on ouvre l'écran en touchant, à droite de l'horloge, l'**arrivée en gare** du prochain train vers `home_destination` (`home_*`).
 
+### Steam (`steam`) — jeu Steam lancé sur le PC ; pas d'écran pris (League garde la main). Agent `sources/steam.py` + `steam_local.py` : registre `RunningAppID`, nom (appmanifest), SteamID64 (`ActiveUser`), perfs (psutil + `nvidia-smi`), captures F12 (`userdata/…/760/remote/<appid>/screenshots`) → message annexe `steam{game,steamId,perf,shots}` (`Source.side_message`, renvoyé s'il change ; perfs /2 s) ; `steam_shot_request`→`steam_shot` (JPEG réduit, Pillow), `steam_open` (guide → `steam://openurl/`).
+Pi `modules/steam/` : fond = **fond de la page magasin** (`appdetails.background_raw`, ⚠️ WebP, repli `library_hero`) + `logo.png`, cache `steam.db`, voile **adaptatif** (fonds souvent déjà sombres) ; accueil habillé (panneaux semi-transparents, carte « En jeu », tuile → écran `steam` 6 onglets) ; bilan `steam_recap` à la fermeture (≥ `recap_min_minutes`). Sans clé : fond, logo, joueurs, rareté ; `STEAM_API_KEY` (.env Pi) + profil public : succès, temps de jeu, amis, guides (QR `qrcode`).
+
 ## API Riot & pièges
 - **LCU** (`pc_agent/lcu.py`, agent, client ouvert) : phase, sélection, historique, **actions**
   (`post`, ex. `/lol-matchmaking/v1/ready-check/accept`). Auth = port+token du process
@@ -133,11 +135,10 @@ lockfile résiduel → se fier à `is_logged_in` (API), pas au fichier. ⚠️ J
 - `pi_display/config.toml` : réseau, FPS, GPIO, `[rss]`, `[modules]`, **`[riot] platform/regional`**,
   **`[lol] summoner`/`friends`/`lobby_queue`/`lobby_invite`** (bouton Jouer).
 - `pc_agent/config.toml` : IP/port du Pi, `update_interval`, `[lol] launch_exe`/`launch_args` (Riot Client, pour le bouton Jouer). **Pas de clé.** Réglages du PC (ex. `tls = true`) : `pc_agent/config.local.toml` (hors Git), fusionné comme côté Pi.
-- **`.env`** (racine, **ignoré**, modèle `.env.example`) : `RIOT_API_KEY`, `DISPLAY_AUTH_TOKEN`, `SERVER_HOST`, `IDFM_API_KEY`, `REMOTE_API_TOKEN`, `RENTRER_STATS_TOKEN`, `PUSH_STATS_TOKEN` ; ⚠️ c'est le `.env` **du Pi** qui compte : `deploy_pi.py` y copie ces 7 clés.
+- **`.env`** (racine, **ignoré**, modèle `.env.example`) : `RIOT_API_KEY`, `DISPLAY_AUTH_TOKEN`, `SERVER_HOST`, `IDFM_API_KEY`, `REMOTE_API_TOKEN`, `RENTRER_STATS_TOKEN`, `PUSH_STATS_TOKEN`, `STEAM_API_KEY` ; ⚠️ c'est le `.env` **du Pi** qui compte : `deploy_pi.py` y copie ces 8 clés.
 
 ## Fonds · Tests · Git · Déploiement
-- **Fonds** : PNG 800×480 dans `assets/` (`default`/`queue`/`champselect`/`lol`), cadres **dans le PNG** (code au pixel ;
-  `default.png` = `tools/gen_default_bg.py` sur `default_base.png`). Code-drawn : `news`, `weather`, `transit`, `postgame`, `history`, `stats`, `server*`.
+- **Fonds** : PNG 800×480 dans `assets/` (`default`/`queue`/`champselect`/`lol`), cadres **dans le PNG** (code au pixel ; `default.png` = `tools/gen_default_bg.py` sur `default_base.png`). Code-drawn : `news`, `weather`, `transit`, `postgame`, `history`, `stats`, `server*`, `steam*`.
 - **Tests** : **pytest** (`tests/`) → `.\.venv\Scripts\python -m pytest` **avant chaque déploiement** ; headless (`conftest.py`). Rendus : scripts jetables `_`.
 - **Git** : repo **public** (rien de sensible ni de personnel commité : réglages perso dans `pi_display/config.local.toml`, hors Git), branche `main`. Commits **en français**
   co-signés `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. **Pas de commit/push sans demande.**

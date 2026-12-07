@@ -9,8 +9,9 @@ Pour ajouter un module (un jeu/domaine) :
 
 from modules.league import LeagueModule
 from modules.server import ServerModule
+from modules.steam import SteamModule
 from modules.system import SystemModule
 from modules.transit import TransitModule
 
 # Ordre = ordre d'affichage / de priorité. 'system' (toujours actif) en premier.
-MODULES = [SystemModule, LeagueModule, ServerModule, TransitModule]
+MODULES = [SystemModule, LeagueModule, ServerModule, TransitModule, SteamModule]

@@ -89,7 +89,7 @@ APT_PACKAGES = ("python3-venv python3-pip libsdl2-2.0-0 libsdl2-ttf-2.0-0 "
                 "libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libfreetype6 libjpeg62-turbo "
                 "libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri libgbm1")
 PIP_PACKAGES = ("'pygame>=2.5' 'websockets>=13.0,<18' 'python-dotenv>=1.0' 'paramiko>=3.0' "
-                "'httpx[http2]>=0.27'")
+                "'httpx[http2]>=0.27' 'qrcode>=7.4'")
 DEPS_HASH = hashlib.sha256(f"{APT_PACKAGES}|{PIP_PACKAGES}".encode()).hexdigest()[:16]
 
 
@@ -472,7 +472,8 @@ def main() -> None:
                    f"IDFM_API_KEY={read_env_value('IDFM_API_KEY')}\n"
                    f"REMOTE_API_TOKEN={read_env_value('REMOTE_API_TOKEN')}\n"
                    f"RENTRER_STATS_TOKEN={read_env_value('RENTRER_STATS_TOKEN')}\n"
-                   f"PUSH_STATS_TOKEN={read_env_value('PUSH_STATS_TOKEN')}\n")
+                   f"PUSH_STATS_TOKEN={read_env_value('PUSH_STATS_TOKEN')}\n"
+                   f"STEAM_API_KEY={read_env_value('STEAM_API_KEY')}\n")
 
     tmp = Path(tempfile.mkdtemp(prefix="pi-deploy-"))
     tgz = tmp / "pi-display-deploy.tgz"

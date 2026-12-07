@@ -90,6 +90,12 @@ def load_idfm_key() -> str:
     return _env("IDFM_API_KEY")
 
 
+def load_steam_key() -> str:
+    """Steam Web API key (achievements, playtime, friends, guides); empty = those
+    parts say the key is missing, the rest (art, players online) still works."""
+    return _env("STEAM_API_KEY")
+
+
 def load_remote_token() -> str:
     """Remote API token. Distinct from the agent token: the watch cannot
     impersonate the agent."""

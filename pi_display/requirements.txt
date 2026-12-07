@@ -7,6 +7,9 @@ websockets>=13.0,<18
 # fournit des roues ARM pré-compilées. Inutile si le module server est désactivé.
 paramiko>=3.0
 
+# QR code des guides Steam (écran du jeu) : à lire avec le téléphone. Facultatif.
+qrcode>=7.4
+
 # Notifications push vers la montre (push_apns.py) : APNs n'accepte que HTTP/2.
 httpx[http2]>=0.27
 

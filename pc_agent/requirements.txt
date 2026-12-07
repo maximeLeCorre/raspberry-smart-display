@@ -3,3 +3,4 @@ psutil>=5.9          # détection des processus + lecture des args LCU
 requests>=2.31       # Live Client Data API, LCU API, API Web Riot
 websockets>=13.0,<18     # WebSocket bidirectionnel avec le Pi (client synchrone)
 python-dotenv>=1.0   # chargement de la clé RIOT_API_KEY depuis .env
+Pillow>=10.0         # captures Steam (F12) réduites avant envoi au Pi

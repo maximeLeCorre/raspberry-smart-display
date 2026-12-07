@@ -77,7 +77,7 @@ def parse_args():
     p.add_argument("--simulate", action="store_true",
                    help="Scénario simulé, sans lancer de jeu.")
     p.add_argument("--scenario", default="full",
-                   choices=["full", "champselect", "game", "aram", "queue", "home", "postgame"],
+                   choices=["full", "champselect", "game", "aram", "queue", "home", "postgame", "steam"],
                    help="Scénario de simulation (défaut : full).")
     p.add_argument("--duration", type=int, default=None,
                    help="Durée d'une étape de simulation en secondes.")
@@ -117,6 +117,7 @@ def run_real(url: str, config: dict, auth_token: str = "", ssl_context=None) -> 
     # Dernier payload envoyé : un `data` identique n'est pas renvoyé. Remis à
     # None quand le Pi (re)dit `hello` ou qu'un envoi échoue (Pi à resservir).
     sent = {"payload": None}
+    side_sent: dict[str, dict] = {}     # dernier message annexe par Source (cf. Source.side_message)
 
     def is_enabled(name: str) -> bool:
         return state["enabled"] is None or name in state["enabled"]
@@ -125,6 +126,7 @@ def run_real(url: str, config: dict, auth_token: str = "", ssl_context=None) -> 
         if message.get("type") == "hello":
             state["enabled"] = set(message.get("modules", []))
             sent["payload"] = None
+            side_sent.clear()
             wake.set()
             print(f"[agent] Modules actifs (annoncés par le Pi) : {sorted(state['enabled'])}")
             return
@@ -171,6 +173,21 @@ def run_real(url: str, config: dict, auth_token: str = "", ssl_context=None) -> 
                 if last_screen != DEFAULT_SCREEN:
                     sender.send_safe(msg_set_screen(DEFAULT_SCREEN))
                     last_screen = DEFAULT_SCREEN
+
+            for name, src in sources.items():
+                if not is_enabled(name):
+                    continue
+                try:
+                    side = src.side_message()
+                except Exception:
+                    print(f"[agent] Erreur de la source {name} (ignorée) :")
+                    traceback.print_exc()
+                    continue
+                if side is not None and side != side_sent.get(name):
+                    if sender.send_safe(side):
+                        side_sent[name] = side
+                    else:
+                        side_sent.pop(name, None)
 
             # Heartbeat : ré-affirme périodiquement l'écran courant même à l'idle
             # (menu, aucun changement d'écran). Sans ça, `send_safe` ne serait

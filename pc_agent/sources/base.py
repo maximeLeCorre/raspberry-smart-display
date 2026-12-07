@@ -23,6 +23,11 @@ class Source:
         """
         return None
 
+    def side_message(self) -> dict | None:
+        """Message annexe envoyé au Pi à chaque tour **s'il a changé**, quel que soit
+        l'écran affiché (ex. jeu Steam en cours + perfs, qui habillent l'accueil)."""
+        return None
+
     def start(self, wake) -> None:
         """Démarre une écoute temps réel facultative : appeler `wake()` à chaque
         changement réveille la boucle de l'agent (sinon : rythme `update_interval`)."""

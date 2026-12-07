@@ -8,6 +8,8 @@ Scénarios (--scenario) :
   - queue       : file d'attente puis ready-check
   - home        : reste sur l'accueil (teste « Dernières parties »)
   - postgame    : affiche l'écran de bilan de fin de partie
+  - steam       : jeu Steam en cours (Hollow Knight) avec perfs fictives ; Ctrl+C =
+                  fermeture du jeu (bilan sur le Pi si la session a assez duré)
 
 Le simulateur ne fournit que des **données locales fictives** (ce que l'agent
 réel produit). L'enrichissement (dossiers joueurs, icônes, splash, historique,
@@ -166,6 +168,26 @@ def _phase_postgame(sender: Sender, interval: float, duration: int) -> None:
         time.sleep(interval)
 
 
+def _phase_steam(sender: Sender, duration: float, appid: int = 367520) -> None:
+    """Jeu Steam simulé : le Pi télécharge le vrai fond/logo et les vrais chiffres
+    (joueurs, succès) du jeu ; perfs fictives qui varient. Démarré il y a 12 min."""
+    import math
+    started = round(time.time()) - 12 * 60
+    game = {"appId": appid, "name": "Hollow Knight", "startedAt": started}
+    print(f"[simu] Jeu Steam {appid} en cours. Ctrl+C pour le fermer.")
+    t0 = time.monotonic()
+    try:
+        while time.monotonic() - t0 < duration:
+            k = time.monotonic() - t0
+            perf = {"cpu": round(30 + 8 * math.sin(k / 7)), "ram": [9.8, 31.9], "disk": 212,
+                    "gpu": {"name": "NVIDIA GeForce RTX 3070 Ti", "util": round(60 + 10 * math.sin(k / 5)),
+                            "temp": round(66 + 4 * math.sin(k / 20)), "power": 145.0, "vram": [3.1, 8.0]}}
+            sender.send_safe({"type": "steam", "game": game, "steamId": "", "perf": perf, "shots": []})
+            time.sleep(2)
+    finally:
+        sender.send_safe({"type": "steam", "game": None, "steamId": "", "perf": None, "shots": []})
+
+
 def run_simulation(url: str, interval: float = 1.0, scenario: str = "full",
                    duration: int | None = None,
                    platform: str = "euw1", regional: str = "europe",
@@ -187,6 +209,8 @@ def run_simulation(url: str, interval: float = 1.0, scenario: str = "full",
             _phase_home(sender, interval, duration or 10 ** 9)
         elif scenario == "postgame":
             _phase_postgame(sender, interval, duration or 10 ** 9)
+        elif scenario == "steam":
+            _phase_steam(sender, duration or 10 ** 9)
         else:  # full
             print("[simu] Scénario complet. Ctrl+C pour arrêter.")
             sender.send_safe(msg_set_screen("default"))

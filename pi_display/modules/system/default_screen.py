@@ -12,6 +12,10 @@ Disposition (cadres dans le fond default.png, cf. tools/gen_default_bg.py) :
       Minecraft), Actus (liste France Info, sans module Trains).
   En cas de PANNE d'un service supervisé (module serveur), le bandeau d'actualité
   laisse la place à l'alerte (clic → écran Serveur) ; l'actu revient ensuite.
+  Jeu Steam en cours (module steam) : le fond devient celui de la page magasin du
+  jeu (panneaux semi-transparents par-dessus), la colonne de gauche montre son logo
+  et une carte « En jeu » (session, joueurs, ami sur le jeu, GPU chaud), la date
+  prend la couleur du jeu et une tuile « En jeu » ouvre l'écran du jeu.
 
 ⚠️ Les constantes de géométrie ci-dessous doivent rester alignées avec
 tools/gen_default_bg.py (qui dessine les cadres correspondants).
@@ -58,7 +62,7 @@ DOCK = pygame.Rect(240, 360, 552, 112)
 TILE_GAP = 8
 TILE_PAD = 8                 # marge intérieure du dock
 PRIMARY_WEIGHT = 1.3         # la tuile Jouer est plus large
-TILE_WEIGHTS = {"play": PRIMARY_WEIGHT}
+TILE_WEIGHTS = {"play": PRIMARY_WEIGHT, "steam": 1.1}
 TILE_SUB_LINES = 3           # lignes max du sous-titre d'une tuile
 
 # Libellés de la tuile Jouer quand l'agent propose un écran à rejoindre.
@@ -68,6 +72,13 @@ JOIN_LABELS = {
     "queue": "File d'attente",
     "postgame": "Dernière performance",
 }
+
+# Jeu Steam : colonne de gauche (logo + carte « En jeu ») et panneaux redessinés
+# semi-transparents sur le fond du jeu (mêmes cadres que gen_default_bg.py).
+GAME_ZONE = pygame.Rect(10, 44, 222, 312)
+THEMED_PANELS = ((pygame.Rect(240, 12, 552, 270), 18), (pygame.Rect(240, 292, 552, 58), 14),
+                 (pygame.Rect(240, 360, 552, 112), 18))
+THEMED_ALPHA = 205
 
 PANEL_FILL = (11, 17, 32)    # = FILL de gen_default_bg.py
 BG_TILE = (22, 30, 50)
@@ -206,6 +217,8 @@ class DefaultScreen(Screen):
         self._news_article = None       # article affiché dans le bandeau
         self._history_count = 0
         self._history_ts = 0.0
+        self._plain_bg = self.bg
+        self._theme_key = None
         self._reset_keys()
 
     def _reset_keys(self) -> None:
@@ -216,6 +229,7 @@ class DefaultScreen(Screen):
         self._train_key = None
         self._weather_key = ()           # () = jamais dessiné (None = pas de relevé)
         self._news_key = None
+        self._game_key = None
         self._tile_keys: dict[str, tuple] = {}
 
     def _layout_tiles(self) -> list[tuple[str, pygame.Rect]]:
@@ -230,6 +244,8 @@ class DefaultScreen(Screen):
         # train à côté de l'horloge) et Actus ne revient pas (liste via le bandeau).
         if "transit" not in screens and "news" in screens:
             ids.append("news")
+        if self._game() is not None:
+            ids.append("steam")
         if not ids:
             return []
         weights = [TILE_WEIGHTS.get(t, 1.0) for t in ids]
@@ -243,6 +259,7 @@ class DefaultScreen(Screen):
         return tiles
 
     def enter(self) -> None:
+        self._theme_key = None            # habillage réappliqué au 1er dessin
         self._tiles = self._layout_tiles()
         self._train_feed = getattr(self.app.screens.get("transit"), "feed", None)
         self._reset_keys()
@@ -257,8 +274,96 @@ class DefaultScreen(Screen):
             self._play_busy = bool(payload.get("playBusy")) and bool(self._play_status)
 
     # ------------------------------------------------------------------ rendu
+    # ------------------------------------------------------------ jeu Steam
+    @property
+    def steam(self):
+        """Module steam (construit après le module système, d'où la lecture tardive)."""
+        return self.app.modules.get("steam")
+
+    def _game(self):
+        """Session Steam en cours (module steam actif), sinon None."""
+        return self.steam.session if self.steam is not None else None
+
+    def _apply_theme(self) -> None:
+        """Fond du jeu en cours (+ panneaux semi-transparents) ou fond d'origine."""
+        art = self.steam.home_art if self._game() is not None else None
+        if art is None:
+            self.bg = self._plain_bg
+            return
+        bg = art.copy()
+        for rect, radius in THEMED_PANELS:
+            panel = pygame.Surface(rect.size, pygame.SRCALPHA)
+            pygame.draw.rect(panel, (*PANEL_FILL, THEMED_ALPHA), panel.get_rect(), border_radius=radius)
+            bg.blit(panel, rect)
+            pygame.draw.rect(bg, BORDER, rect, width=2, border_radius=radius)
+        self.bg = bg
+
+    def _accent(self, default):
+        """Couleur du jeu en cours (décorative), sinon `default`."""
+        return self.steam.accent if self._game() is not None and self.steam.home_art is not None else default
+
+    def _game_state(self) -> tuple | None:
+        s = self._game()
+        if s is None:
+            return None
+        from modules.steam.session import fmt_duration
+        friends = [f["name"] for f in s.friends or [] if f["same"]]
+        extra = ("GPU chaud" if self.steam.gpu_hot()
+                 else f"{friends[0]} y joue aussi" if friends else "")
+        total = (f"de session · {fmt_duration(s.playtime * 60 + s.duration())} au total"
+                 if s.playtime is not None else "de session")
+        players = f"{s.players:,} joueurs en ligne".replace(",", " ") if s.players is not None else ""
+        return (fmt_duration(s.duration()), total, players, extra, self.steam.theme_version)
+
+    def _draw_game(self, surface, state) -> pygame.Rect:
+        """Colonne de gauche : logo du jeu puis carte « En jeu » (écrite)."""
+        self.clear_region(surface, GAME_ZONE)
+        if state is None:
+            return GAME_ZONE
+        duration, total, players, extra, _ = state
+        accent = self._accent(GOLD)
+        x, y = GAME_ZONE.x, GAME_ZONE.y + 4
+        logo = self.steam.logo_fit(GAME_ZONE.w - 10, 84)
+        if logo is not None:
+            surface.blit(logo, logo.get_rect(midtop=(GAME_ZONE.centerx, y)))
+            y += logo.get_height() + 12
+        else:
+            for line in wrap_text(self._game().name or "Jeu Steam", self.font_tile, GAME_ZONE.w - 10, 2):
+                t = self.font_tile.render(line, True, WHITE)
+                surface.blit(t, t.get_rect(midtop=(GAME_ZONE.centerx, y)))
+                y += 28
+            y += 10
+        lines = [line for line in (players, extra) if line]
+        card = pygame.Rect(x, y, GAME_ZONE.w, 92 + 24 * len(lines))
+        box = pygame.Surface(card.size, pygame.SRCALPHA)
+        pygame.draw.rect(box, (8, 12, 20, 200), box.get_rect(), border_radius=12)
+        surface.blit(box, card)
+        pygame.draw.rect(surface, accent, card, width=2, border_radius=12)
+        cx, cy = card.x + 14, card.y + 10
+        surface.blit(self.font_news_tag.render("EN JEU", True, accent), (cx, cy))
+        surface.blit(self.font_weather_temp.render(duration, True, WHITE), (cx, cy + 20))
+        surface.blit(self.font_tile_sub.render(fit_text(total, self.font_tile_sub, card.w - 28), True, DIM),
+                     (cx, cy + 54))
+        for i, line in enumerate(lines):
+            color = ORANGE if line == "GPU chaud" else WHITE
+            surface.blit(self.font_tile_sub.render(fit_text(line, self.font_tile_sub, card.w - 28), True, color),
+                         (cx, cy + 82 + 24 * i))
+        return GAME_ZONE
+
     def draw(self, surface: pygame.Surface) -> list[pygame.Rect]:
         dirty: list[pygame.Rect] = []
+        theme = self.steam.theme_version if self.steam is not None else 0
+        if theme != self._theme_key:          # jeu lancé/fermé ou images arrivées : tout redessiner
+            self._theme_key = theme
+            self._apply_theme()
+            self._tiles = self._layout_tiles()
+            surface.blit(self.bg, (0, 0))
+            self._reset_keys()
+            dirty.append(pygame.Rect(0, 0, self.width, self.height))
+        game = self._game_state()
+        if game != self._game_key:
+            dirty.append(self._draw_game(surface, game))
+            self._game_key = game
         now = time.localtime()
 
         time_str = time.strftime("%H:%M", now)
@@ -277,7 +382,7 @@ class DefaultScreen(Screen):
 
         date_str = date_francaise(now)
         if date_str != self._last_date:
-            dirty.append(self._line(surface, date_str, self.font_date, DIM, DATE_Y))
+            dirty.append(self._line(surface, date_str, self.font_date, self._accent(DIM), DATE_Y))
             self._last_date = date_str
 
         if self.weather is not None:
@@ -526,7 +631,22 @@ class DefaultScreen(Screen):
         if tid == "news":
             n = len(self.feed.articles()) if self.feed else 0
             return ("Actus", f"{n} articles" if n else "France Info", DIM, False, True)
+        if tid == "steam":
+            return self._steam_tile_state()
         return ("", "", DIM, False, False)
+
+    def _steam_tile_state(self) -> tuple:
+        """Tuile du jeu : nom, puis « GPU chaud » (écrit) ou succès ; bordure à l'accent du jeu."""
+        s = self._game()
+        if s is None:
+            return ("En jeu", "", DIM, False, False)
+        lines = [s.name or "Jeu Steam"]
+        if self.steam.gpu_hot():
+            lines.append("GPU chaud")
+        a = s.achievements()
+        if a and a["mine"] and a["total"]:
+            lines.append(f"Succès {a['unlocked']}/{a['total']}")
+        return ("En jeu", "\n".join(lines), DIM, False, True, None, self._accent(GOLD))
 
     def _server_tile_state(self) -> tuple:
         mod = self.app.modules.get("server")
@@ -560,10 +680,11 @@ class DefaultScreen(Screen):
         return ("Serveur", f"CPU {cpu:.0f} %" if cpu is not None else "en ligne",
                 GREEN, False, True)
 
-    def _draw_tile(self, surface, rect, title, sub, sub_color, primary, enabled, alert=None) -> None:
+    def _draw_tile(self, surface, rect, title, sub, sub_color, primary, enabled, alert=None,
+                   accent=None) -> None:
         self.clear_region(surface, rect)
         fill = BG_PRIMARY if primary and enabled else BG_TILE
-        border = GOLD if primary and enabled else BORDER
+        border = accent or (GOLD if primary and enabled else BORDER)
         if alert == "crit":                 # panne : fond et bordure épaisse rouges
             fill, border = (42, 21, 24), RED
         elif alert == "warn":
@@ -602,6 +723,9 @@ class DefaultScreen(Screen):
             else:
                 self._open_news(self._news_article)
             return None
+        if self._game() is not None and GAME_ZONE.collidepoint(pos):
+            self.steam.open_screen()                  # carte « En jeu » -> écran du jeu
+            return None
         if self._train_feed is not None and TRAIN_BOX.collidepoint(pos):
             self.app.manual_screen = "transit"        # prochain train -> écran Trains
             self.app.set_screen("transit")
@@ -628,6 +752,8 @@ class DefaultScreen(Screen):
             self.app.set_screen("server")
         elif tid == "news":
             self._open_news(None)
+        elif tid == "steam" and self.steam is not None:
+            self.steam.open_screen()
 
     def _open_news(self, article) -> None:
         news = self.app.screens.get("news")
