@@ -17,7 +17,7 @@ import time
 import pygame
 
 from inputs import ACTION_BACK
-from modules.steam.session import fmt_duration
+from modules.steam.session import ACH_FILTERS, ACH_SORTS, filter_sort, fmt_duration
 from modules.steam.steam_web import FRIEND_SECTIONS
 from modules.system.news_screen import wrap_text
 from screen import Screen
@@ -186,6 +186,9 @@ class SteamScreen(_SteamBase):
         self.guide_top = 0          # 1er guide visible (liste déroulante)
         self.friend_top = 0         # 1re ligne visible de la liste d'amis
         self.friend = ""            # SteamID de l'ami ouvert (fiche), "" = liste
+        self.ach_filter = "all"     # onglet Succès : tous / obtenus / à obtenir
+        self.ach_sort = "recent"
+        self.ach_top = 0
         self.shot = 0
         self.notice = ("", 0.0)
         self._zones: list[tuple[pygame.Rect, str, object]] = []
@@ -202,7 +205,8 @@ class SteamScreen(_SteamBase):
     def _signature(self):
         notice = self.notice[0] if time.monotonic() - self.notice[1] < 4 else ""
         return super()._signature() + (self.tab, self.guide, self.guide_top, self.friend_top,
-                                       self.friend, self.shot, notice)
+                                       self.friend, self.ach_filter, self.ach_sort, self.ach_top,
+                                       self.shot, notice)
 
     # ---------------------------------------------------------------- entrées
     def handle_touch(self, pos):
@@ -219,6 +223,9 @@ class SteamScreen(_SteamBase):
                     self.notice = ("Ouvert sur le PC" if ok else "PC hors ligne", time.monotonic())
                 elif kind == "scroll":
                     setattr(self, value[0], value[1])
+                elif kind == "ach_option":
+                    setattr(self, value[0], value[1])
+                    self.ach_top = 0
                 elif kind == "friend":
                     self.friend = value
                 elif kind == "friend_action":
@@ -433,55 +440,84 @@ class SteamScreen(_SteamBase):
 
     # ---------------------------------------------------------------- Succès
     def _tab_succes(self, surface, s, live) -> None:
+        """Tous les succès : filtre (tous / obtenus / à obtenir), tri, 8 par page."""
         a = s.achievements()
         if a is None or not a["total"]:
             card(surface, CONTENT)
             self._message(surface, CONTENT, [self._ach_missing_text(s)])
             return
-        left = pygame.Rect(CONTENT.x, CONTENT.y, 300, 100)
-        card(surface, left)
+        # Barre de filtres puis de tris : le choix actif est plein (texte sombre).
+        x, y = CONTENT.x, CONTENT.y
+        chips = [("ach_filter", k, label) for k, label in ACH_FILTERS] if a["mine"] else []
+        chips += [("ach_sort", k, label) for k, label in ACH_SORTS]
+        for attr, key, label in chips:
+            w = self.f_small.size(label)[0] + 26
+            if attr == "ach_sort" and chips[0][0] == "ach_filter" and key == ACH_SORTS[0][0]:
+                x += 14                                   # sépare les filtres des tris
+            rect = pygame.Rect(x, y, w, 40)
+            on = getattr(self, attr) == key
+            if on:
+                pygame.draw.rect(surface, self.steam.accent, rect, border_radius=8)
+            else:
+                card(surface, rect)
+            t = self.f_small.render(label, True, DARK if on else WHITE)
+            surface.blit(t, t.get_rect(center=rect.center))
+            self._zones.append((rect, "ach_option", (attr, key)))
+            x += w + 6
         if a["mine"]:
-            big = self.f_big.render(f"{a['unlocked']} / {a['total']}", True, WHITE)
-            surface.blit(big, (left.x + 14, left.y + 12))
             pct = round(100 * a["unlocked"] / a["total"])
-            surface.blit(self.f_text.render(f"{pct} %", True, DIM), (left.x + 26 + big.get_width(), left.y + 28))
-            bar(surface, pygame.Rect(left.x + 14, left.y + 58, left.w - 28, 10), pct / 100, self.steam.accent)
-            surface.blit(self.f_tiny.render(f"{a['total'] - a['unlocked']} restants", True, DIM),
-                         (left.x + 14, left.y + 76))
-        else:
-            surface.blit(self.f_big.render(f"{a['total']} succès", True, WHITE), (left.x + 14, left.y + 12))
-            surface.blit(self.f_tiny.render("Les tiens : clé Steam + profil public", True, DIM),
-                         (left.x + 14, left.y + 62))
-        sess = pygame.Rect(left.x, left.bottom + 8, left.w, CONTENT.bottom - left.bottom - 8)
-        card(surface, sess)
-        n = len(a["session"])
-        self._label(surface, f"Cette session · {n} débloqué{'s' if n > 1 else ''}", (sess.x + 14, sess.y + 10))
-        for i, item in enumerate(a["session"][:3]):
-            when = time.strftime("%H:%M", time.localtime(item["when"]))
-            self._achievement_row(surface, item, sess.x + 14, sess.y + 34 + i * 48, sess.w - 28, when, True)
-        if not a["session"]:
-            surface.blit(self.f_small.render("Rien pour l'instant", True, FAINT), (sess.x + 14, sess.y + 40))
+            summary = self.f_small.render(f"{a['unlocked']} / {a['total']} · {pct} %", True, DIM)
+            surface.blit(summary, summary.get_rect(midright=(CONTENT.right, y + 20)))
 
-        right = pygame.Rect(CONTENT.x + 310, CONTENT.y, CONTENT.w - 310, CONTENT.h)
-        card(surface, right)
-        x, w = right.x + 14, right.w - 28
-        self._label(surface, "Les plus courants qui te manquent", (x, right.y + 10))
-        pct_label = self.f_tiny.render("% des joueurs", True, FAINT)
-        surface.blit(pct_label, pct_label.get_rect(topright=(right.right - 14, right.y + 12)))
-        missing = a["missing"][:3] if a["mine"] else []
-        for i, item in enumerate(missing):
-            self._achievement_row(surface, item, x, right.y + 34 + i * 48, w, f"{item['pct']:.0f} %", False)
-        if not missing:
-            surface.blit(self.f_small.render("Tous débloqués !" if a["mine"] else "Clé Steam requise",
-                                             True, FAINT), (x, right.y + 40))
-        y = right.y + 34 + 3 * 48 + 4
-        pygame.draw.line(surface, CARD_BORDER, (x, y), (x + w, y), 1)
-        self._label(surface, "Ton plus rare", (x, y + 8))
-        if a["rarest"]:
-            r = a["rarest"]
-            self._achievement_row(surface, r, x, y + 30, w, f"{r['pct']:.1f} %".replace(".", ","), True)
-        surface.blit(self.f_tiny.render("Pointillés = pas encore débloqué.", True, FAINT),
-                     (x, right.bottom - 22))
+        filt = self.ach_filter if a["mine"] else "all"
+        items = filter_sort(a["all"], filt, self.ach_sort)
+        per_page = 8
+        self.ach_top = min(self.ach_top, max(0, len(items) - 1))
+        grid = pygame.Rect(CONTENT.x, y + 48, CONTENT.w, 4 * 50)
+        col_w = (grid.w - 10) // 2
+        for n, item in enumerate(items[self.ach_top:self.ach_top + per_page]):
+            cell = pygame.Rect(grid.x + (n % 2) * (col_w + 10), grid.y + (n // 2) * 50, col_w, 46)
+            card(surface, cell)
+            self._ach_cell(surface, cell.inflate(-12, -6), item, s, a["mine"])
+        if not items:
+            card(surface, grid)
+            empty = "Tous les succès sont obtenus !" if filt == "todo" else "Aucun succès obtenu pour l'instant."
+            surface.blit(self.f_text.render(empty, True, FAINT), (grid.x + 16, grid.y + 16))
+        bottom = pygame.Rect(CONTENT.x, CONTENT.bottom - 40, 420, 40)
+        self._scroll(surface, bottom, "ach_top", self.ach_top, len(items), per_page)
+        legend = ("Icône grise = pas encore obtenu." if a["mine"]
+                  else "Tes succès : clé Steam + profil public requis.")
+        surface.blit(self.f_tiny.render(legend, True, FAINT), (bottom.right + 14, bottom.y + 13))
+
+    def _ach_cell(self, surface, r, item, s, mine: bool) -> None:
+        """Icône + nom + description ; à droite le % des joueurs et le statut écrit."""
+        hidden = item.get("hidden") and not item["when"] and mine     # pas de divulgâchage
+        icon_rect = pygame.Rect(r.x, r.y, 36, 36)
+        icon = None if hidden else self.steam.icon(item.get("icon", ""))
+        if icon is not None:
+            surface.blit(pygame.transform.smoothscale(icon, (36, 36)), icon_rect)
+        else:
+            pygame.draw.rect(surface, TRACK, icon_rect, border_radius=6)
+        got = bool(item["when"])
+        pct = f"{item['pct']:.1f} %".replace(".", ",") if item["pct"] is not None else ""
+        if not mine:
+            status = ""
+        elif got:
+            status = ("cette session" if item["when"] >= s.started
+                      else "le " + time.strftime("%d/%m/%y", time.localtime(item["when"])))
+        else:
+            status = "à obtenir"
+        p = self.f_small.render(pct, True, WHITE)
+        st = self.f_tiny.render(status, True, self.steam.accent if status == "cette session" else DIM)
+        right_w = max(p.get_width(), st.get_width())
+        surface.blit(p, p.get_rect(topright=(r.right, r.y)))
+        surface.blit(st, st.get_rect(topright=(r.right, r.y + 20)))
+        text_w = r.w - 46 - right_w - 8
+        name = "Succès caché" if hidden else item["name"]
+        desc = "nom et description révélés une fois obtenu" if hidden else item.get("desc", "")
+        surface.blit(self.f_small.render(fit(name, self.f_small, text_w), True, WHITE if got or not mine else DIM),
+                     (r.x + 46, r.y + 1))
+        surface.blit(self.f_tiny.render(fit(desc, self.f_tiny, text_w), True, DIM), (r.x + 46, r.y + 21))
 
     # ---------------------------------------------------------------- listes
     def _scroll(self, surface, rect, attr, top, total, step) -> None:

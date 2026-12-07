@@ -96,6 +96,49 @@ def test_resume_des_succes():
     assert s.achievements()["mine"] is False
 
 
+def test_succes_filtres_et_tris():
+    from modules.steam.session import filter_sort
+    items = [{"api": "A", "name": "Bravo", "when": 200, "pct": 70.0},
+             {"api": "B", "name": "alpha", "when": 0, "pct": 5.0},
+             {"api": "C", "name": "Charlie", "when": 100, "pct": 2.0},
+             {"api": "D", "name": "Delta", "when": 0, "pct": 50.0},
+             {"api": "E", "name": "Echo", "when": 0, "pct": None}]
+
+    def names(filt, sort):
+        return [i["api"] for i in filter_sort(items, filt, sort)]
+    assert names("all", "recent") == ["A", "C", "D", "B", "E"]     # obtenus récents, puis les plus faciles
+    assert names("got", "recent") == ["A", "C"]                    # « masquer les non obtenus »
+    assert names("todo", "rare") == ["B", "D", "E"]                # « masquer les obtenus », % inconnu en dernier
+    assert names("all", "common") == ["A", "D", "B", "C", "E"]
+    assert names("all", "az") == ["B", "A", "C", "D", "E"]
+
+
+def test_onglet_succes_navigation(app, monkeypatch):
+    steam = app.modules["steam"]
+    monkeypatch.setattr(steam, "_load_art", lambda appid: None)
+    monkeypatch.setattr(steam, "icon", lambda url: None)
+    push(app, type="_connected")
+    push(app, **_steam_msg({"appId": 1, "name": "X", "startedAt": time.time() - 60}))
+    time.sleep(0.2)
+    names = [f"S{i:02d}" for i in range(20)]
+    steam.session.ach = {"schema": {n: {"name": n, "desc": "", "hidden": n == "S19", "icon": "", "icongray": ""}
+                                    for n in names},
+                         "mine": {n: (1000 + i if i < 3 else 0) for i, n in enumerate(names)},
+                         "percents": {n: 90.0 - i for i, n in enumerate(names)}}
+    screen = app.screens["steam"]
+    screen.show_tab("succes")
+    surface = pygame.Surface((800, 480))
+    screen.draw(surface)
+    option = {v: r for r, k, v in screen._zones if k == "ach_option"}
+    screen.handle_touch(option[("ach_filter", "todo")].center)     # masquer les obtenus
+    assert screen.ach_filter == "todo" and screen.ach_top == 0
+    screen.draw(surface)
+    down = [(r, v) for r, k, v in screen._zones if k == "scroll" and v[0] == "ach_top"]
+    screen.handle_touch(down[-1][0].center)
+    assert screen.ach_top == 8                                      # page suivante (17 à obtenir)
+    screen.draw(surface)
+
+
 def test_voile_adaptatif_et_accent():
     dark = pygame.Surface((10, 10))
     dark.fill((20, 25, 40))
