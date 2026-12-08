@@ -249,8 +249,8 @@ class App:
         (partie en cours). Les écrans menés par l'agent ne sont jamais rabattus."""
         self._idle_left = None
         if (self.idle_return <= 0 or self.manual_screen is None or self.current is None
-                or self.current.name == DEFAULT_SCREEN):
-            return
+                or self.current.name in (DEFAULT_SCREEN, self._idle_target())):
+            return                          # déjà sur l'écran auto (ex. jeu Steam lancé)
         left = self.idle_return - (time.monotonic() - self._last_input)
         if left > 0:
             if left <= self.idle_warning:

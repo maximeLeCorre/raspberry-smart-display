@@ -206,6 +206,14 @@ def test_voile_adaptatif_et_accent():
     assert accent_from(None) == accent_from(dark)              # image terne : accent par défaut
 
 
+def _wait(cond, timeout=3.0):
+    """La boucle de l'app tourne dans un thread (transition animée comprise)."""
+    end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.02)
+    return cond()
+
+
 def _steam_msg(game=None, perf=None):
     return dict(type="steam", game=game, steamId="", perf=perf, shots=[])
 
@@ -222,8 +230,7 @@ def test_session_accueil_puis_bilan(app, monkeypatch):
     perf = {"cpu": 30, "ram": [9.8, 32.0], "disk": 200,
             "gpu": {"name": "GPU", "util": 60, "temp": 90, "power": 100.0, "vram": [3.0, 8.0]}}
     push(app, **_steam_msg(game, perf))
-    time.sleep(0.2)
-    assert steam.session is not None and steam.gpu_hot()
+    assert _wait(lambda: steam.gpu_hot()) and app.current.name == "steam"
     home = app.screens["default"]
     home.enter()
     home.draw(pygame.Surface((800, 480)))
@@ -231,9 +238,8 @@ def test_session_accueil_puis_bilan(app, monkeypatch):
     title, sub = home._tile_state("steam")[:2]
     assert title == "En jeu" and "GPU chaud" in sub                # état écrit, pas que coloré
     push(app, **_steam_msg())                                      # jeu fermé après 1 h
-    time.sleep(0.2)
+    assert _wait(lambda: app.current.name == "steam_recap")
     assert steam.session is None and steam.last.gpu_max == 90
-    assert app.current.name == "steam_recap"
     home.draw(pygame.Surface((800, 480)))
     assert "steam" not in [tid for tid, _ in home._tiles]
 
@@ -247,7 +253,25 @@ def test_session_courte_sans_bilan(app, monkeypatch):
     push(app, type="_connected")
     push(app, **_steam_msg({"appId": 1, "name": "X", "startedAt": time.time() - 60}))
     push(app, **_steam_msg())
-    time.sleep(0.2)
+    assert _wait(lambda: steam.session is None and app.current.name == "default")
+
+
+def test_ecran_du_jeu_en_avant_sans_retour_auto(app, monkeypatch):
+    steam = app.modules["steam"]
+    monkeypatch.setattr(steam, "_load_art", lambda appid: None)
+    monkeypatch.setattr(steam.web, "playtime", lambda *a: None)
+    monkeypatch.setattr(steam.web, "guides", lambda *a: None)
+    push(app, type="_connected")
+    push(app, type="set_screen", screen="default")
+    push(app, **_steam_msg({"appId": 1, "name": "X", "startedAt": time.time() - 60}))
+    assert _wait(lambda: app.current.name == "steam")              # jeu lancé : son écran en avant
+    app.manual_screen = "steam"                                    # même ouvert depuis la tuile
+    app._last_input -= 3600
+    app._idle_return_check()
+    assert app.current.name == "steam" and app._idle_left is None  # pas de retour au bout de 5 min
+    app.do_action(app.current.handle_touch((740, 25)))            # bouton RETOUR
+    assert app.current.name == "default"                           # -> accueil, et il y reste
+    app._idle_return_check()
     assert app.current.name == "default"
 
 

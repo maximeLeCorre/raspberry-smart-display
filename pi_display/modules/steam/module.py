@@ -97,6 +97,12 @@ class SteamModule(Module):
             return True
         return False
 
+    def route_screen(self, screen: str) -> str:
+        # Jeu Steam lancé : son écran remplace l'accueil en mode auto (League garde ses écrans).
+        if screen == "default" and self.session is not None and "steam" in self.app.screens:
+            return "steam"
+        return screen
+
     def on_disconnected(self) -> None:
         if self.session is not None:          # PC éteint en jeu : pas de bilan
             self._end_session(recap=False)
@@ -145,6 +151,10 @@ class SteamModule(Module):
         self.home_art = self.screen_art = self.logo = None
         self.accent = DEFAULT_ACCENT
         self._load_art(appid)
+        current = self.app.current.name if self.app.current else ""
+        if current == "default":              # rien d'autre devant : l'écran du jeu passe en avant
+            self.app.manual_screen = None
+            self.app.set_screen("steam", animate=True)
         self.app.async_call(lambda: self.web.playtime(appid, self.steam_id),
                             lambda m: self._set(appid, "playtime", m))
         self.app.async_call(lambda: self.web.guides(appid), lambda g: self._set(appid, "guides", g))
