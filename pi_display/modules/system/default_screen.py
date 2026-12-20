@@ -15,7 +15,9 @@ Disposition (cadres dans le fond default.png, cf. tools/gen_default_bg.py) :
   Jeu Steam en cours (module steam) : le fond devient celui de la page magasin du
   jeu (panneaux semi-transparents par-dessus), la colonne de gauche montre son logo
   et une carte « En jeu » (session, joueurs, ami sur le jeu, GPU chaud), la date
-  prend la couleur du jeu et une tuile « En jeu » ouvre l'écran du jeu.
+  prend la couleur du jeu et une tuile « En jeu » ouvre l'écran du jeu. Hors jeu,
+  dès qu'une session Steam est connue, une tuile « Steam » (temps de la semaine)
+  ouvre l'onglet Stats de l'écran du jeu (marche PC éteint).
 
 ⚠️ Les constantes de géométrie ci-dessous doivent rester alignées avec
 tools/gen_default_bg.py (qui dessine les cadres correspondants).
@@ -244,8 +246,8 @@ class DefaultScreen(Screen):
         # train à côté de l'horloge) et Actus ne revient pas (liste via le bandeau).
         if "transit" not in screens and "news" in screens:
             ids.append("news")
-        if self._game() is not None:
-            ids.append("steam")
+        if self._game() is not None or (self.steam is not None and self.steam.play_stats()["known"]):
+            ids.append("steam")           # en jeu : tuile du jeu ; sinon : temps de jeu (stats)
         if not ids:
             return []
         weights = [TILE_WEIGHTS.get(t, 1.0) for t in ids]
@@ -643,8 +645,11 @@ class DefaultScreen(Screen):
     def _steam_tile_state(self) -> tuple:
         """Tuile du jeu : nom, puis « GPU chaud » (écrit) ou succès ; bordure à l'accent du jeu."""
         s = self._game()
-        if s is None:
-            return ("En jeu", "", DIM, False, False)
+        if s is None:                     # pas de jeu : tuile des stats (temps de jeu)
+            from modules.steam.session import fmt_duration
+            week = self.steam.play_stats()["week"]
+            return ("Steam", f"{fmt_duration(week)}\ncette semaine" if week >= 60 else "Temps de jeu",
+                    DIM, False, True)
         lines = [s.name or "Jeu Steam"]
         if self.steam.gpu_hot():
             lines.append("GPU chaud")
@@ -758,7 +763,7 @@ class DefaultScreen(Screen):
         elif tid == "news":
             self._open_news(None)
         elif tid == "steam" and self.steam is not None:
-            self.steam.open_screen()
+            self.steam.open_screen(None if self._game() is not None else "stats")
 
     def _open_news(self, article) -> None:
         news = self.app.screens.get("news")

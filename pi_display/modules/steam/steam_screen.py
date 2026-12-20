@@ -1,8 +1,10 @@
 """Écrans du module Steam (code-drawn) : écran du jeu à onglets + bilan de session.
 
 `steam` : en-tête (logo du jeu, durée de la session) + onglets Vue, Perf, Succès,
-Guides, Amis, Captures, sur le fond de la page magasin flouté et voilé. Les
+Guides, Amis, Captures, Stats, sur le fond de la page magasin flouté et voilé. Les
 cartes de la Vue mènent à leur onglet. Ouvert depuis la tuile du jeu de l'accueil.
+Stats = temps de jeu par jour / semaine (histogramme), top du mois, succès les
+plus proches ; sans jeu (PC éteint), l'écran ne montre que les stats.
 `steam_recap` : bilan à la fermeture du jeu (durée, succès, captures, GPU max).
 
 Redessin complet quand la signature change (données du module, onglet, minute).
@@ -17,6 +19,7 @@ import time
 import pygame
 
 from inputs import ACTION_BACK
+from modules.steam import stats
 from modules.steam.session import ACH_FILTERS, ACH_SORTS, filter_sort, fmt_duration
 from modules.steam.steam_web import FRIEND_SECTIONS
 from modules.system.news_screen import wrap_text
@@ -42,7 +45,9 @@ RETOUR_RECT = pygame.Rect(690, 0, 110, 58)
 LANG_LABELS = {"fr": "FR", "en": "EN"}
 GUIDE_ROWS = 4                  # guides visibles à la fois (▲/▼ pour les autres)
 TABS = [("vue", "Vue"), ("actus", "Actus"), ("perf", "Perf"), ("succes", "Succès"), ("guides", "Guides"),
-        ("amis", "Amis"), ("captures", "Captures")]
+        ("amis", "Amis"), ("captures", "Captures"), ("stats", "Stats")]
+STATS_VIEWS = (("jours", "14 jours"), ("semaines", "8 semaines"), ("top", "Top du mois"),
+               ("proches", "Succès proches"))
 TAB_Y, TAB_H = 116, 46
 CONTENT = pygame.Rect(12, 174, 776, 294)
 
@@ -204,6 +209,7 @@ class SteamScreen(_SteamBase):
         self.news_top = 0
         self.news_line = 0
         self.shot = 0
+        self.stats_view = "jours"   # onglet Stats : jours / semaines / top / proches
         self.notice = ("", 0.0)
         self._zones: list[tuple[pygame.Rect, str, object]] = []
         self._qr: dict[str, pygame.Surface] = {}
@@ -220,7 +226,8 @@ class SteamScreen(_SteamBase):
         notice = self.notice[0] if time.monotonic() - self.notice[1] < 4 else ""
         return super()._signature() + (self.tab, self.guide, self.guide_top, self.friend_top,
                                        self.friend, self.ach_filter, self.ach_sort, self.ach_top,
-                                       self.news_sel, self.news_top, self.news_line, self.shot, notice)
+                                       self.news_sel, self.news_top, self.news_line, self.shot,
+                                       self.stats_view, notice)
 
     # ---------------------------------------------------------------- entrées
     def handle_touch(self, pos):
@@ -251,6 +258,8 @@ class SteamScreen(_SteamBase):
                     self.notice = (done if ok else "PC hors ligne", time.monotonic())
                 elif kind == "shot":
                     self.shot = value
+                elif kind == "stats_view":
+                    self.stats_view = value
                 self._last = None
                 return None
         return None
@@ -259,9 +268,12 @@ class SteamScreen(_SteamBase):
     def _draw(self, surface) -> None:
         self._zones = []
         s = self.steam.shown
-        if s is None:
+        if s is None:              # pas de jeu (PC éteint compris) : les stats seules
             self._header_plain(surface)
-            self._message(surface, CONTENT, ["Aucun jeu Steam lancé sur le PC pour l'instant."])
+            surface.blit(self.f_text.render("TEMPS DE JEU · aucun jeu lancé sur le PC", True,
+                                            self.steam.accent), (18, 84))
+            self._tab_stats(surface, None, False, pygame.Rect(CONTENT.x, TAB_Y, CONTENT.w,
+                                                              CONTENT.bottom - TAB_Y))
             return
         live = self.steam.session is s
         sub = (f"EN JEU · {fmt_duration(s.duration())} de session" if live
@@ -272,7 +284,7 @@ class SteamScreen(_SteamBase):
         getattr(self, f"_tab_{self.tab}")(surface, s, live)
 
     def _header_plain(self, surface) -> None:
-        surface.blit(self.f_logo.render("Jeu Steam", True, WHITE), (18, 22))
+        surface.blit(self.f_logo.render("Steam", True, WHITE), (18, 22))
         self._retour(surface)
 
     def _retour(self, surface) -> None:
@@ -849,6 +861,124 @@ class SteamScreen(_SteamBase):
             t = self.f_text.render(label, True, WHITE)
             surface.blit(t, t.get_rect(center=rect.center))
             self._zones.append((rect, "shot", max(0, min(len(shots) - 1, self.shot + delta))))
+
+
+    # ---------------------------------------------------------------- Stats
+    def _tab_stats(self, surface, s, live, area=CONTENT) -> None:
+        """Choix de la vue (le choix actif est plein, texte sombre) + totaux écrits à droite."""
+        st = self.steam.play_stats()
+        views = [v for v in STATS_VIEWS if s is not None or v[0] != "proches"]
+        if self.stats_view not in dict(views):
+            self.stats_view = views[0][0]
+        x = area.x
+        for key, label in views:
+            rect = pygame.Rect(x, area.y, self.f_small.size(label)[0] + 26, 40)
+            on = key == self.stats_view
+            if on:
+                pygame.draw.rect(surface, self.steam.accent, rect, border_radius=8)
+            else:
+                card(surface, rect)
+            t = self.f_small.render(label, True, DARK if on else WHITE)
+            surface.blit(t, t.get_rect(center=rect.center))
+            self._zones.append((rect, "stats_view", key))
+            x = rect.right + 6
+        totals = f"Aujourd'hui {fmt_duration(st['today'])} · semaine {fmt_duration(st['week'])}"
+        t = self.f_small.render(fit(totals, self.f_small, area.right - x - 10), True, DIM)
+        surface.blit(t, t.get_rect(midright=(area.right, area.y + 20)))
+        body = pygame.Rect(area.x, area.y + 48, area.w, area.h - 48)
+        if self.stats_view == "jours":
+            labels = [(stats.WEEKDAYS[d.weekday()], "auj." if i == len(st["daily"]) - 1 else str(d.day))
+                      for i, (d, _) in enumerate(st["daily"])]
+            self._histogram(surface, body, [v for _, v in st["daily"]], labels, "par jour")
+        elif self.stats_view == "semaines":
+            labels = [(f"{d.day:02d}/{d.month:02d}", "en cours" if i == len(st["weekly"]) - 1 else "")
+                      for i, (d, _) in enumerate(st["weekly"])]
+            self._histogram(surface, body, [v for _, v in st["weekly"]], labels, "par semaine (lundi)")
+        elif self.stats_view == "top":
+            self._top_month(surface, body, st)
+        else:
+            self._closest(surface, body, s)
+
+    def _histogram(self, surface, rect, values, labels, what: str) -> None:
+        """Barres verticales, durée écrite au-dessus de chacune, date en dessous."""
+        card(surface, rect)
+        inner = rect.inflate(-24, -16)
+        if not any(v >= 60 for v in values):
+            self._label(surface, f"Temps de jeu {what}", inner.topleft)
+            surface.blit(self.f_text.render("Aucune session Steam sur cette période.", True, FAINT),
+                         (inner.x, inner.y + 34))
+            return
+        top = max(values)
+        n = len(values)
+        slot = inner.w / n
+        bar_w = min(42, round(slot * 0.66))
+        chart = pygame.Rect(inner.x, inner.y + 20, inner.w, inner.h - 20 - 40)
+        pygame.draw.line(surface, CARD_BORDER, (chart.x, chart.bottom), (chart.right, chart.bottom), 2)
+        for i, (v, (line1, line2)) in enumerate(zip(values, labels)):
+            cx = round(inner.x + slot * (i + 0.5))
+            last = i == n - 1
+            h = round(chart.h * v / top) if v >= 60 else 0
+            if h:
+                b = pygame.Rect(cx - bar_w // 2, chart.bottom - max(h, 4), bar_w, max(h, 4))
+                pygame.draw.rect(surface, WHITE if last else self.steam.accent, b,
+                                 border_top_left_radius=5, border_top_right_radius=5)
+                val = self.f_tiny.render(stats.short_hours(v), True, WHITE)
+                surface.blit(val, val.get_rect(midbottom=(cx, b.y - 3)))
+            for k, text in enumerate((line1, line2)):
+                if text:
+                    lab = self.f_tiny.render(text, True, WHITE if last else DIM)
+                    surface.blit(lab, lab.get_rect(midtop=(cx, chart.bottom + 5 + 17 * k)))
+
+    def _top_month(self, surface, rect, st) -> None:
+        """Jeux les plus joués depuis le 1er du mois : rang, nom, barre, durée, sessions."""
+        card(surface, rect)
+        inner = rect.inflate(-28, -20)
+        self._label(surface, f"Top de {st['month']}", inner.topleft)
+        total = self.f_small.render(f"total {fmt_duration(st['month_total'])}", True, DIM)
+        surface.blit(total, total.get_rect(topright=(inner.right, inner.y)))
+        top = st["top"]
+        if not top:
+            surface.blit(self.f_text.render("Aucune session Steam ce mois-ci.", True, FAINT),
+                         (inner.x, inner.y + 34))
+            return
+        row_h = min(48, (inner.h - 28) // len(top))
+        best = top[0]["seconds"] or 1
+        for i, g in enumerate(top):
+            y = inner.y + 28 + i * row_h
+            surface.blit(self.f_mid.render(str(i + 1), True, self.steam.accent), (inner.x, y + 2))
+            dur = self.f_text.render(fmt_duration(g["seconds"]), True, WHITE)
+            surface.blit(dur, dur.get_rect(topright=(inner.right, y)))
+            n = g["sessions"]
+            sub = self.f_tiny.render(f"{n} session{'s' if n > 1 else ''}", True, DIM)
+            surface.blit(sub, sub.get_rect(topright=(inner.right, y + 22)))
+            name_w = inner.w - 36 - 110
+            surface.blit(self.f_text.render(fit(g["name"], self.f_text, name_w), True, WHITE), (inner.x + 36, y))
+            bar(surface, pygame.Rect(inner.x + 36, y + 26, name_w, 10), g["seconds"] / best, self.steam.accent)
+
+    def _closest(self, surface, rect, s) -> None:
+        """Succès non obtenus rares mais atteignables du jeu affiché (2 colonnes × 4)."""
+        items = self.steam.closest_achievements(s)
+        if items is None:
+            card(surface, rect)
+            a = s.achievements()
+            text = (self._ach_missing_text(s) if a is None or not a["total"]
+                    else "Tes succès : clé Steam + profil public requis.")
+            self._message(surface, rect, [text])
+            return
+        if not items:
+            card(surface, rect)
+            self._message(surface, rect, ["Tous les succès sont obtenus !"])
+            return
+        lo, hi = self.steam.near_pct
+        col_w = (rect.w - 10) // 2
+        for n, item in enumerate(items[:8]):
+            cell = pygame.Rect(rect.x + (n % 2) * (col_w + 10), rect.y + (n // 2) * 50, col_w, 46)
+            card(surface, cell)
+            self._ach_cell(surface, cell.inflate(-12, -6), item, s, True)
+        legend = (f"À obtenir, rares mais atteignables : obtenus par {lo:g} à {hi:g} % des joueurs, "
+                  "les plus courants d'abord.")
+        surface.blit(self.f_tiny.render(fit(legend, self.f_tiny, rect.w), True, FAINT),
+                     (rect.x, rect.y + (len(items[:8]) + 1) // 2 * 50 + 6))
 
 
 class SteamRecapScreen(_SteamBase):
