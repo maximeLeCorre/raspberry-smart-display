@@ -33,6 +33,13 @@ def _watch_settings_isoles(tmp_path, monkeypatch):
     monkeypatch.setattr(watch_settings, "DB_PATH", tmp_path / "watch.db")
 
 
+@pytest.fixture(autouse=True)
+def _steam_db_isole(tmp_path, monkeypatch):
+    """Cache et sessions Steam (steam.db) : jamais le vrai fichier du Pi."""
+    from modules.steam import art
+    monkeypatch.setattr(art, "DB_PATH", tmp_path / "steam.db")
+
+
 @pytest.fixture
 def free_port() -> int:
     with socket.socket() as s:

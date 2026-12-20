@@ -1,8 +1,9 @@
 """Images d'un jeu Steam : cache disque + fonds composés + couleur d'accent.
 
-Cache SQLite `steam.db` (jetable, hors sauvegarde : tout se retélécharge) : une
+Cache SQLite `steam.db` (hors sauvegarde : les images se retéléchargent) : une
 ligne par (jeu, type) = octets bruts téléchargés ; + table `plays` = fin de ta
-dernière session par jeu (actus « nouvelles depuis ta dernière session »). Fond = **fond de la page
+dernière session par jeu (actus « nouvelles depuis ta dernière session ») ; + table
+`sessions` = historique de tes parties (stats : temps par jour/semaine, top du mois). Fond = **fond de la page
 magasin** (`background_raw`, souvent en WebP), à défaut la bannière
 `library_hero`, puis l'en-tête `header`.
 
@@ -36,15 +37,22 @@ CREATE TABLE IF NOT EXISTS plays (
     appid   INTEGER PRIMARY KEY,
     ended   REAL
 );
+CREATE TABLE IF NOT EXISTS sessions (
+    appid   INTEGER,
+    started REAL,
+    ended   REAL,
+    name    TEXT,
+    PRIMARY KEY (appid, started)
+);
 """
 
 
 class ArtCache:
     """Octets bruts par (jeu, type) ; b'' = « n'existe pas » (ne pas redemander)."""
 
-    def __init__(self, path: Path = DB_PATH):
+    def __init__(self, path: Path | None = None):
         self._lock = threading.Lock()
-        self._conn = open_db(path, check_same_thread=False)
+        self._conn = open_db(path or DB_PATH, check_same_thread=False)
         self._conn.executescript(SCHEMA)
         self._conn.commit()
 
@@ -70,6 +78,24 @@ class ArtCache:
         with self._lock:
             self._conn.execute("INSERT OR REPLACE INTO plays VALUES (?, ?)", (appid, ended))
             self._conn.commit()
+
+    def save_session(self, appid: int, started: float, ended: float, name: str) -> None:
+        """Crée ou prolonge une session (réécrite pendant le jeu : un arrêt du Pi en perd peu)."""
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?)",
+                               (appid, started, ended, name))
+            self._conn.commit()
+
+    def has_sessions(self) -> bool:
+        with self._lock:
+            return self._conn.execute("SELECT 1 FROM sessions LIMIT 1").fetchone() is not None
+
+    def sessions(self, since: float = 0.0) -> list[dict]:
+        """Sessions terminant après `since` : [{appid, started, ended, name}]."""
+        with self._lock:
+            rows = self._conn.execute("SELECT appid, started, ended, name FROM sessions WHERE ended > ?"
+                                      " ORDER BY started", (since,)).fetchall()
+        return [{"appid": a, "started": s, "ended": e, "name": n or ""} for a, s, e, n in rows]
 
 
 def load_image(raw: bytes | None) -> pygame.Surface | None:

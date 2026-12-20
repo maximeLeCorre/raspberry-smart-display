@@ -6,6 +6,10 @@ Le Pi fait l'internet (`steam_web.py`) : fond de la page magasin + logo
 (`art.py`, cache `steam.db`), joueurs en ligne, succès, temps de jeu, amis,
 guides (clé `STEAM_API_KEY` du .env du Pi pour ces trois derniers).
 
+Chaque session est gardée dans `steam.db` (table `sessions`, réécrite /min en jeu) :
+onglet Stats = temps de jeu par jour/semaine, top du mois (`stats.py`), aussi
+ouvert PC éteint par la tuile Steam de l'accueil (dès qu'une session est connue).
+
 Pendant le jeu : accueil habillé (fond, logo, carte « En jeu », tuile du jeu →
 écran `steam` à onglets). À la fermeture (session ≥ `[steam] recap_min_minutes`) :
 écran `steam_recap`. Un toucher sur « Ouvrir sur le PC » d'un guide → `steam_open`
@@ -23,6 +27,7 @@ import pygame
 from config import load_steam_key
 from modules.base import Module
 from modules.steam.art import ArtCache, DEFAULT_ACCENT, accent_from, compose, load_image
+from modules.steam import stats
 from modules.steam.session import Session, fmt_duration
 from modules.steam.steam_screen import SteamRecapScreen, SteamScreen
 from modules.steam.steam_web import GUIDE_URL, SteamWeb
@@ -33,6 +38,7 @@ FRIENDS_SECONDS = 60
 NEWS_SECONDS = 30 * 60
 PERF_HISTORY_SECONDS = 30 * 60
 MAX_SHOTS = 8
+SESSION_SAVE_SECONDS = 60
 SCREEN = (800, 480)
 
 
@@ -51,6 +57,8 @@ class SteamModule(Module):
         self.recap_min = float(cfg.get("recap_min_minutes", 5)) * 60
         self.gpu_alert = float(cfg.get("gpu_temp_alert", 85))
         self.notify_friends = bool(cfg.get("notify_friends", True))
+        self.near_pct = (float(cfg.get("near_min_pct", stats.NEAR_MIN)),
+                         float(cfg.get("near_max_pct", stats.NEAR_MAX)))
         self.cache = ArtCache()
         self.agent_steam_id = ""
         self.session: Session | None = None     # jeu en cours, sinon None
@@ -67,6 +75,8 @@ class SteamModule(Module):
         self.accent = DEFAULT_ACCENT
         self.version = 0          # change à chaque nouvelle donnée (redessin des écrans)
         self.theme_version = 0    # change quand l'habillage de l'accueil change
+        self._stats: tuple | None = None          # (clé, stats) : recalcul au plus 1×/min
+        self._saved_sessions = 0                  # change à chaque écriture d'une session
 
     # ------------------------------------------------------------ état
     @property
@@ -160,10 +170,15 @@ class SteamModule(Module):
         self.app.async_call(lambda: self.web.guides(appid), lambda g: self._set(appid, "guides", g))
         self._changed(theme=True)
 
+    def _save_session(self, s: Session, ended: float) -> None:
+        self.cache.save_session(s.appid, s.started, ended, s.name)
+        self._saved_sessions += 1
+
     def _end_session(self, recap: bool) -> None:
         s = self.session
         s.ended = time.time()
         self.cache.set_last_played(s.appid, s.ended)
+        self._save_session(s, s.ended)
         self.session, self.last = None, s
         self.home_art = None          # l'accueil reprend son fond ; l'écran du jeu garde le sien (bilan)
         print(f"[steam] Jeu fermé : {s.name} ({fmt_duration(s.duration())})")
@@ -215,6 +230,9 @@ class SteamModule(Module):
         if s is None:
             return
         now = time.monotonic()
+        if now >= s.due.get("save", 0):
+            s.due["save"] = now + SESSION_SAVE_SECONDS
+            self._save_session(s, time.time())
         appid, sid = s.appid, self.steam_id
         jobs = (("players", PLAYERS_SECONDS, lambda: self.web.player_count(appid)),
                 ("ach", ACHIEVEMENTS_SECONDS, lambda: self.web.achievements(appid, sid)),
@@ -224,6 +242,40 @@ class SteamModule(Module):
             if now >= s.due.get(attr, 0):
                 s.due[attr] = now + every
                 self.app.async_call(fn, lambda v, a=attr: self._set(appid, a, v))
+
+    # ------------------------------------------------------------ stats
+    def play_stats(self, now: float | None = None) -> dict:
+        """Temps de jeu (14 jours, 8 semaines), top du mois et totaux, session en cours
+        comprise. Lu dans `steam.db` au plus une fois par minute (ou si une session change)."""
+        now = now or time.time()
+        key = (int(now // 60), self._saved_sessions, self.session is not None)
+        if self._stats is not None and self._stats[0] == key:
+            return self._stats[1]
+        since = min(now - 9 * 7 * 86400, stats.month_start(now))
+        sessions = self.cache.sessions(since)
+        s = self.session
+        if s is not None:          # en cours : remplace sa ligne (écrite il y a moins d'1 min)
+            sessions = [x for x in sessions if (x["appid"], x["started"]) != (s.appid, s.started)]
+            sessions.append({"appid": s.appid, "started": s.started, "ended": now, "name": s.name})
+        games = stats.top_month(sessions, now, None)
+        top = games[:5]
+        for g in top:
+            if not g["name"]:
+                g["name"] = (self.cache.get(g["appid"], "name") or b"").decode() or f"Jeu {g['appid']}"
+        days, weeks = stats.daily(sessions, now), stats.weekly(sessions, now)
+        out = {"daily": days, "weekly": weeks, "top": top, "month": stats.month_label(now),
+               "today": days[-1][1], "week": weeks[-1][1],
+               "month_total": sum(g["seconds"] for g in games),
+               "known": bool(sessions) or self.cache.has_sessions()}
+        self._stats = (key, out)
+        return out
+
+    def closest_achievements(self, s: Session) -> list[dict] | None:
+        """Succès non obtenus rares mais atteignables du jeu affiché (None = pas de données)."""
+        a = s.achievements()
+        if a is None or not a["mine"]:
+            return None
+        return stats.closest_achievements(a["all"], 8, *self.near_pct)
 
     # ------------------------------------------------------------ images
     def _load_art(self, appid: int) -> None:
@@ -307,7 +359,9 @@ class SteamModule(Module):
             self._changed()
 
     # ------------------------------------------------------------ actions
-    def open_screen(self) -> None:
+    def open_screen(self, tab: str | None = None) -> None:
+        if tab:
+            self.app.screens["steam"].show_tab(tab)
         self.app.manual_screen = "steam"
         self.app.set_screen("steam")
 
