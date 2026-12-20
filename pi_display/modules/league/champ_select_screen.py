@@ -13,8 +13,8 @@ lu dans le store (`LeagueModule.champion_records`). Boutons de période
 depuis toujours (réglage gardé dans watch.db).
 Écrit, jamais la couleur seule : « 64 % » + « 7V 4D » / « 11 p. », « jamais joué ».
 
-On choisit aussi au toucher (`LeagueModule.champ_select_action`, mêmes
-vérifications que la montre) : ARAM Chaos = d'abord le **choix de départ** seul,
+On choisit aussi au toucher (`LeagueModule.champ_select_action`, vérifié
+sur la sélection courante) : ARAM Chaos = d'abord le **choix de départ** seul,
 en grand (toucher = verrouillé) ; ensuite ton
 champion + le **banc** (toucher = échange) + **Relancer** s'il en reste.
 

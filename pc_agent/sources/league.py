@@ -16,15 +16,10 @@ import time
 
 import psutil
 
-import chat
-import endgame
-import social
 from champ_select import build_champ_select_payload, my_champion, my_pending_pick
-from lobby import (INVITES_PATH, LOBBY_PATH, SEARCH_PATH, SEND_INVITES_PATH,
-                   build_invitation, build_lobby_payload, queue_name)
+from lobby import queue_name
 from lcu import LcuClient, find_lcu_credentials
 from lcu_events import LcuEventListener
-from live_events import LiveEventWatcher
 from riot_client import RiotClient
 from phases import (build_lcu_detail, build_lcu_timeline, build_queue_payload,
                     find_friend_puuid, iter_lcu_sync, iter_player_sync)
@@ -36,13 +31,7 @@ from sources.base import Source
 # Actions LCU « simples » (un POST sans corps).
 LCU_ACTIONS = {
     "accept": "/lol-matchmaking/v1/ready-check/accept",
-    "decline": "/lol-matchmaking/v1/ready-check/decline",
     "reroll": "/lol-champ-select/v1/session/my-selection/reroll",
-    "start_queue": SEARCH_PATH,     # lobby : lancer la recherche de partie
-    # Fermeture PROPRE du client (comme sa croix) : jamais taskkill (Vanguard).
-    "quit_client": "/process-control/v1/process/quit",
-    "play_again": endgame.PLAY_AGAIN_PATH,   # fin de partie → lobby (mêmes joueurs)
-    "reconnect": social.RECONNECT_PATH,      # jeu planté, partie en cours → la rejoindre
 }
 
 # Démarrage à froid du client (Riot Client -> maj -> League -> login -> menu) :
@@ -86,14 +75,9 @@ class LeagueSource(Source):
         self._player_syncing = False  # idem pour l'historique de l'ami comparé
         self._playing = False       # un enchaînement « jouer » à la fois
         self._cancel = threading.Event()  # ré-appui sur « Jouer » = annuler
-        self._client_sent = False   # accueil « client ouvert » envoyé (à effacer à sa fermeture)
-        self._started = chat.now()  # messages plus anciens : pas de notification
         lol_cfg = config.get("lol", {})
         self._launch_exe = (lol_cfg.get("launch_exe") or "").strip()
         self._launch_args = list(lol_cfg.get("launch_args", []))
-        self._live_events: LiveEventWatcher | None = None   # kills en partie
-        self._rewards = social.RewardsCache()          # récompenses (relues /30 s)
-        self._penalty = social.StableDeadline()                # fin de pénalité de file
 
         # (prédicat sur la phase, écran, constructeur du payload)
         self._rules = [
@@ -103,10 +87,9 @@ class LeagueSource(Source):
              lambda p: build_champ_select_payload(self.lcu)),
             (lambda p: p == "InProgress", "lol",
              lambda p: self._lol_payload()),
-            # Fin de partie : le bilan vient du store du Pi (synchro LCU) ; le payload
-            # ne porte que le bulletin d'honneurs (montre).
+            # Fin de partie : le bilan vient du store du Pi (synchro LCU), pas d'ici.
             (lambda p: p in ("WaitingForStats", "PreEndOfGame", "EndOfGame"), "postgame",
-             lambda p: endgame.build_postgame_payload(self.lcu, p)),
+             lambda p: None),
         ]
 
     def _lol_payload(self):
@@ -118,33 +101,15 @@ class LeagueSource(Source):
 
     def start(self, wake) -> None:
         LcuEventListener(wake).start()
-        self._live_events = LiveEventWatcher(wake)   # kills : réveil en ~250 ms
-        self._live_events.start()
 
     def poll(self):
         phase = self.lcu.gameflow_phase()
-        if self._live_events is not None:
-            self._live_events.set_active(phase == "InProgress")
         if phase is None:             # client fermé -> League inactif
-            if self._client_sent:     # (une fois) effacer le lobby affiché
-                self._client_sent = False
-                return ("default", {"client": False, "lobby": None, "invitation": None, "chat": None,
-                                    "friendList": None, "rewards": None, "reconnect": False})
             return None
         for matches, screen, build in self._rules:
             if matches(phase):
                 return (screen, build(phase))
-        # Menu / lobby : accueil, avec le lobby (montre : joueurs, « Lancer »).
-        # « Reconnect » : le jeu a planté pendant une partie (montre : Reconnecter).
-        lobby = build_lobby_payload(self.lcu) if phase == "Lobby" else None
-        if lobby is not None:
-            lobby["penaltyEnds"] = self._penalty.update(social.queue_penalty(self.lcu))
-        invitation = build_invitation(self.lcu)   # on m'invite (menu ou lobby)
-        message = chat.build_last_message(self.lcu, self._started)   # message privé reçu
-        self._client_sent = True
-        return ("default", {"client": True, "lobby": lobby, "invitation": invitation,
-                            "chat": message, "friendList": social.build_friends(self.lcu),
-                            "rewards": self._rewards.get(self.lcu), "reconnect": phase == "Reconnect"})
+        return ("default", None)      # menu / lobby : accueil (rien à pousser)
 
     def handle_request(self, message: dict, sender) -> bool:
         """Requêtes du Pi : synchro de l'historique (LCU) et actions (accepter…)."""
@@ -184,37 +149,6 @@ class LeagueSource(Source):
                     threading.Thread(target=self._play, daemon=True,
                                      args=(sender, message.get("queueId"),
                                            message.get("invite"))).start()
-                return True
-            if action in ("invite_accept", "invite_decline"):   # invitation reçue
-                inv_id = str(message.get("invitationId") or "")
-                verb = "accept" if action == "invite_accept" else "decline"
-                ok = bool(inv_id) and self.lcu.post(f"{INVITES_PATH}/{inv_id}/{verb}")
-                print(f"[league] Invitation {verb} -> {'OK' if ok else 'échec'}")
-                return True
-            if action == "invite":   # inviter un ami dans notre lobby
-                sid = message.get("summonerId")
-                ok = bool(sid) and self.lcu.post(SEND_INVITES_PATH, [{"toSummonerId": sid}])
-                print(f"[league] Invitation de {sid} -> {'OK' if ok else 'échec'}")
-                return True
-            if action == "honor":          # fin de partie : honorer un joueur (montre)
-                ok = endgame.honor_player(self.lcu, str(message.get("puuid") or ""))
-                print(f"[league] Honneur -> {'OK' if ok else 'échec'}")
-                return True
-            if action == "chat_reply":     # message privé (réponse, ou à un ami : montre)
-                conv, text = str(message.get("conversationId") or ""), str(message.get("body") or "")
-                ok = bool(conv and text) and social.send_message(self.lcu, conv, text)
-                print(f"[league] Message privé -> {'OK' if ok else 'échec'}")
-                return True
-            if action in ("reward_claim", "reward_claim_all"):   # several LCU calls: off the receiver
-                threading.Thread(target=self._claim_rewards, daemon=True, args=(message,)).start()
-                return True
-            if action == "leave_lobby":    # quitter / fermer le lobby
-                ok = self.lcu.delete(LOBBY_PATH)
-                print(f"[league] Quitter le lobby -> {'OK' if ok else 'échec'}")
-                return True
-            if action == "cancel_queue":   # quitter la file
-                ok = self.lcu.delete(SEARCH_PATH)
-                print(f"[league] Quitter la file -> {'OK' if ok else 'échec'}")
                 return True
             if action == "pick":   # choix de départ (2-3 champions) : verrouillé
                 self._pick(int(message.get("championId") or 0))
@@ -308,24 +242,6 @@ class LeagueSource(Source):
             time.sleep(4)          # laisse le message final lisible sur le Pi
             sender.send_safe(msg_data("default", {"playStatus": ""}))
             self._playing = False
-
-    def _claim_rewards(self, message: dict) -> None:
-        """Une récompense (`grantId` + `selections`), ou toutes (choix = 1re option ;
-        passes d'événement en bloc). Relue juste après : la montre voit le résultat."""
-        rewards = social.build_rewards(self.lcu)
-        if message.get("action") == "reward_claim":
-            grant = next((g for g in rewards["grants"] if g["grantId"] == message.get("grantId")), None)
-            picks = [str(s) for s in message.get("selections") or []]
-            ok = bool(grant and picks) and social.claim_grant(self.lcu, grant, picks)
-            print(f"[league] Récompense {message.get('grantId')} -> {'OK' if ok else 'échec'}")
-        else:
-            for grant in rewards["grants"]:
-                if len(grant["options"]) == 1:          # un choix à faire : laissé à l'utilisateur
-                    social.claim_grant(self.lcu, grant, [grant["options"][0]["id"]])
-            for event in rewards["events"]:
-                social.claim_event(self.lcu, event["eventId"])
-            print("[league] Toutes les récompenses récupérées.")
-        self._rewards.invalidate()
 
     def _pause(self, seconds: float) -> None:
         """Attente de l'enchaînement « jouer », interrompue par une annulation."""

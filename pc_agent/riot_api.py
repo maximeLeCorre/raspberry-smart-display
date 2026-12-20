@@ -17,7 +17,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 ALL_GAME_DATA_URL = "https://127.0.0.1:2999/liveclientdata/allgamedata"
 # Connexion TLS gardée ouverte d'un relevé à l'autre (~1/s en partie) ; utilisée
-# par la boucle principale seulement (live_events.py a la sienne).
+# par la boucle principale seulement.
 _session = requests.Session()
 _session.verify = False
 
@@ -78,26 +78,6 @@ def _riot_id(player: dict) -> tuple[str, str]:
         else:
             name = riot_id
     return name, tag
-
-
-def _is_me(name: str, me_name: str) -> bool:
-    """KillerName = nom affiché ou Riot ID « Nom#TAG » selon les versions."""
-    return bool(me_name) and (name or "").split("#")[0] == me_name
-
-
-def my_last_kill(events: list, me_name: str) -> dict | None:
-    """Notre dernier kill : {id, streak} (streak 1..5 via l'événement Multikill qui
-    suit le ChampionKill). La montre vibre à chaque nouvel `id`."""
-    last = None
-    for e in events:
-        name = e.get("EventName")
-        if name == "ChampionKill" and _is_me(e.get("KillerName", ""), me_name):
-            last = {"id": int(e.get("EventID", 0) or 0), "streak": 1,
-                    "t": float(e.get("EventTime", 0) or 0)}
-        elif (name == "Multikill" and last and _is_me(e.get("KillerName", ""), me_name)
-              and float(e.get("EventTime", 0) or 0) - last["t"] < 1.0):
-            last["streak"] = int(e.get("KillStreak", 1) or 1)
-    return {"id": last["id"], "streak": last["streak"]} if last else None
 
 
 def summarize_full(data: dict, id_resolver=None) -> dict:
@@ -168,7 +148,6 @@ def summarize_full(data: dict, id_resolver=None) -> dict:
         "events": events,
         "objectives": objectives,
         "self": {"gold": int(active.get("currentGold", 0) or 0)},
-        "myKill": my_last_kill(raw_events, me_name),   # vibration de la montre
         "result": game_result(raw_events),             # « Win »/« Lose » à la fin, sinon ""
     }
 

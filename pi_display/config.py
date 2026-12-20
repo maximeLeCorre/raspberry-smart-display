@@ -97,8 +97,8 @@ def load_steam_key() -> str:
 
 
 def load_remote_token() -> str:
-    """Remote API token. Distinct from the agent token: the watch cannot
-    impersonate the agent."""
+    """Token of the watch's small API (push registration). Distinct from the agent
+    token: the watch cannot impersonate the agent."""
     return _env("REMOTE_API_TOKEN")
 
 
