@@ -18,7 +18,6 @@ class Module:
     name = "base"          # identifiant du module (clé de config)
     always_on = False      # True = toujours actif, non désactivable (ex. système)
     screens: list = []     # classes Screen fournies par ce module
-    offline_actions: frozenset = frozenset()   # remote actions handled without the agent
 
     def __init__(self, app):
         self.app = app
@@ -45,19 +44,3 @@ class Module:
 
     def tick(self) -> None:
         """Appelé à chaque frame (tâches périodiques légères)."""
-
-    def remote_view(self) -> dict:
-        """Part de ce module dans l'état de l'API télécommande (`remote_api.py`) ;
-        n'y mettre que ce qui sert à distance (chaque changement = une version)."""
-        return {}
-
-    def remote_asset(self, name: str) -> tuple[bytes, str] | None:
-        """Fichier servi par l'API (`/asset/<module>/<name>`) : (octets, type
-        MIME) ou None. ⚠️ Appelé dans un thread HTTP : rien de l'App, que du
-        thread-safe (cache disque, téléchargement)."""
-        return None
-
-    def on_remote_action(self, body: dict) -> tuple[int, dict] | None:
-        """Action reçue par l'API télécommande : (statut HTTP, réponse) si ce
-        module la gère, sinon None."""
-        return None

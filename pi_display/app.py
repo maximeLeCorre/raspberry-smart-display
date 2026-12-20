@@ -29,7 +29,7 @@ from inputs import ACTION_BACK, ACTION_NEXT, InputManager
 from modules import MODULES
 from network import NetworkServer
 from push_apns import PushSender
-from remote_api import RemoteServer, RemoteState
+from remote_api import RemoteServer
 from transition import IdleBanner, slide
 
 DEFAULT_SCREEN = "default"
@@ -78,7 +78,7 @@ class App:
                                     auth_token=auth_token, ssl_context=ssl_context)
         self.server.start()
         self.inputs = InputManager(config, self.action_queue, debug)
-        # Dernier payload `data` de l'agent par écran (vue de l'API télécommande).
+        # Dernier payload `data` de l'agent par écran.
         self.agent_data: dict[str, dict] = {}
 
         # Écrans disponibles, construits depuis les modules activés en config.
@@ -97,17 +97,15 @@ class App:
         # Veille douce de l'écran quand le PC est absent (cf. backlight.py).
         self.backlight = Backlight(config.get("backlight", {}))
 
-        # API télécommande (montre…) : état publié + actions remises à la boucle.
-        self.remote_state = RemoteState()
-        self.push = PushSender(config.get("push", {}))   # notifications montre (no-op si non configuré)
+        # Notifications montre (pannes serveur, Steam ; no-op si non configuré) et
+        # petite API où la montre enregistre son jeton APNs.
+        self.push = PushSender(config.get("push", {}))
         self.remote = None
         remote_cfg = config.get("remote", {})
         if remote_cfg.get("enabled", False):
             try:
                 self.remote = RemoteServer(host, remote_cfg.get("port", 8766),
-                                           self.remote_state, self.net_queue,
                                            token=remote_token,
-                                           assets=self._remote_asset,
                                            push_register=self.push.register)
                 self.remote.start()
             except OSError as exc:
@@ -115,7 +113,6 @@ class App:
 
         self.running = False
         self.set_screen(DEFAULT_SCREEN)
-        self._publish_remote()
 
     def _build_screens(self, modules_cfg: dict) -> None:
         self.screens = {}
@@ -340,40 +337,12 @@ class App:
                 self.do_action(action)
 
     def _handle_network(self) -> None:
-        changed = False
         while True:
             try:
                 msg = self.net_queue.get_nowait()
             except queue.Empty:
                 break
             self._on_network(msg)
-            changed = True
-        if changed:
-            self._publish_remote()
-
-    def _publish_remote(self) -> None:
-        snapshot = {"agent": self.agent_connected, "screen": self.network_screen}
-        for module in self.modules.values():
-            snapshot.update(module.remote_view())
-        self.remote_state.publish(snapshot)
-
-    def _remote_asset(self, module: str, name: str):
-        """Fichier d'un module pour l'API (thread HTTP : cf. `Module.remote_asset`)."""
-        owner = self.modules.get(module)
-        return owner.remote_asset(name) if owner is not None else None
-
-    def _on_remote_action(self, request) -> None:
-        action = request.body.get("action")
-        for module in self.modules.values():
-            # Pi-side settings work with the PC off; everything else needs the agent.
-            if not self.agent_connected and action not in module.offline_actions:
-                continue
-            answer = module.on_remote_action(request.body)
-            if answer is not None:
-                return request.reply(*answer)
-        if not self.agent_connected:
-            return request.reply(503, {"ok": False, "error": "PC non connecté"})
-        request.reply(400, {"ok": False, "error": "action inconnue"})
 
     def _on_network(self, msg: dict) -> None:
         msg_type = msg.get("type")
@@ -425,9 +394,6 @@ class App:
                 else:
                     self.agent_data[screen] = payload
                 self.screens[screen].update_data(payload)
-
-        elif msg_type == "_remote_action":
-            self._on_remote_action(msg["request"])
 
         else:
             # Messages propres à un jeu (store, bilans…) : au module concerné.

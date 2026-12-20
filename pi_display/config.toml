@@ -18,15 +18,15 @@ cert_file = "certs/pi-display.crt"   # chemins relatifs à la racine du dépôt
 key_file = "certs/pi-display.key"    # (clé privée, reste sur le Pi)
 
 [remote]
-# API HTTP « télécommande » (montre, curl) : état du ready-check / de la
-# sélection + actions (accepter, banc ARAM). Jeton REMOTE_API_TOKEN (.env) ;
-# vide = accès ouvert au réseau local. Voir remote_api.py.
+# Petite API HTTP pour la montre : elle y enregistre son jeton de notifications
+# (POST /push/register). Jeton REMOTE_API_TOKEN (.env) ; vide = accès ouvert au
+# réseau local. Voir remote_api.py. (Le lien montre ↔ League : projet NexusLink.)
 enabled = true
 port = 8766
 
 [push]
-# Notifications push vers la montre (push_apns.py) : « Partie trouvée ! » avec
-# Accepter/Refuser, app fermée. Clé APNs .p8 dans certs/ (secrète, copiée par
+# Notifications push vers la montre (push_apns.py) : pannes du serveur, ami Steam
+# qui lance le même jeu. Clé APNs .p8 dans certs/ (secrète, copiée par
 # deploy) ; key_id/team_id ne sont pas secrets. sandbox = false : TestFlight.
 enabled = true
 team_id = ""                     # ID d'équipe Apple : dans config.local.toml

@@ -27,10 +27,10 @@ os.environ["RIOT_API_KEY"] = ""          # API Web Riot sans clé réelle
 
 
 @pytest.fixture(autouse=True)
-def _watch_settings_isoles(tmp_path, monkeypatch):
-    """Réglages de la montre (watch.db) : jamais le vrai fichier du Pi."""
-    import watch_settings
-    monkeypatch.setattr(watch_settings, "DB_PATH", tmp_path / "watch.db")
+def _pi_settings_isoles(tmp_path, monkeypatch):
+    """Réglages de l'écran (watch.db) : jamais le vrai fichier du Pi."""
+    import pi_settings
+    monkeypatch.setattr(pi_settings, "DB_PATH", tmp_path / "watch.db")
 
 
 @pytest.fixture(autouse=True)

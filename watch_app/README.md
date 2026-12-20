@@ -1,9 +1,16 @@
-# LolRemote — app Apple Watch (accepter la partie, banc ARAM)
+# LolRemote — app Apple Watch (notifications du Pi)
 
-Parle à l'API télécommande du Pi (`pi_display/remote_api.py`). **Aucun Mac** :
-GitHub Actions compile (`watch_app.yml`, à chaque push) puis signe et envoie sur
-TestFlight (`watch_app_testflight.yml`, lancement manuel). Compte Apple
-Developer **payant** requis (TestFlight).
+Reçoit les notifications envoyées par le Pi (`pi_display/push_apns.py`) : pannes
+du serveur (écran Serveur) et ami Steam qui lance le même jeu. À chaque
+lancement, elle enregistre son jeton APNs auprès du Pi (`POST /push/register`,
+`pi_display/remote_api.py`, port 8766). **Le lien montre ↔ League of Legends
+(ready-check, sélection, partie, amis…) n'est plus ici : c'est le projet
+NexusLink.** Le nom et les identifiants `fr.maxime.lolremote` sont gardés (fiche
+App Store Connect, sujet APNs `[push] topic`).
+
+**Aucun Mac** : GitHub Actions compile (`watch_app.yml`, à chaque push) puis
+signe et envoie sur TestFlight (`watch_app_testflight.yml`, lancement manuel).
+Compte Apple Developer **payant** requis (TestFlight).
 
 Structure imposée par Apple : coquille iOS vide `LolRemote`
 (`fr.maxime.lolremote`) qui embarque l'app montre seule `LolRemoteWatch`
@@ -27,14 +34,6 @@ Icône : `gen_icon.py`.
 6. App Store Connect → l'app → **TestFlight** → Test interne → créer un groupe,
    s'y ajouter. Sur l'iPhone : app **TestFlight** → installer ; l'app arrive sur
    la montre (sinon : app TestFlight de la montre).
-
-## Sons des kills (facultatif)
-`kill1` … `kill5` (.mp3/.m4a/.wav/.caf, quelques secondes) dans `pi_display/sounds/`
-(**gitignoré** : extraits sans licence, jamais dans ce dépôt public), puis
-redéployer le Pi. La montre les télécharge une fois et les garde (nouvelle build
-inutile pour en changer). Trop faibles ? Originaux dans `sounds/originals/`, puis
-`pi_display/tools/boost_sounds.py` (WAV normalisés et poussés). Sans fichier : vibrations seules (douces jusqu'au
-triple, fortes au quadra/penta).
 
 ## Ensuite
 - Nouvelle version = relancer le workflow (build valable **90 jours**).

@@ -3,7 +3,7 @@
 Les bases SQLite du Pi ne sont **que** sur sa carte SD : `matches.db`
 (historique LoL, la LCU ne rend que les 20 dernières parties → irrécupérable),
 `weather.db` (série météo au-delà des ~50 j qu'Open-Meteo sait rattraper),
-`watch.db` (réglages faits depuis la montre) et `push.db` (jetons APNs : sans
+`watch.db` (réglages de l'écran, `pi_settings.py`) et `push.db` (jetons APNs : sans
 eux, plus de notif tant que la montre ne s'est pas réenregistrée).
 `monitor.db` / `icons.db` ne sont pas gardées : elles se reconstruisent seules.
 Une fois par jour (à partir de `[server.backup] hour`), on en prend une copie
@@ -37,7 +37,7 @@ def default_files() -> list[Path]:
     de « dernière sauvegarde » à l'écran)."""
     from store import DB_PATH as MATCHES_DB
     from modules.system.weather import DB_PATH as WEATHER_DB
-    from watch_settings import DB_PATH as WATCH_DB
+    from pi_settings import DB_PATH as WATCH_DB
     from push_apns import DB_PATH as PUSH_DB
     return [Path(MATCHES_DB), Path(WEATHER_DB), Path(WATCH_DB), Path(PUSH_DB)]
 

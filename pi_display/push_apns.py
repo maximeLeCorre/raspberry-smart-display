@@ -1,9 +1,9 @@
 """Notifications push vers la montre (APNs, service d'Apple), envoyées par le Pi.
 
-La montre s'enregistre via l'API télécommande (`POST /push/register`) ; son
+La montre s'enregistre via la petite API du Pi (`POST /push/register`) ; son
 jeton d'appareil est gardé dans `push.db` (SQLite, *.db : hors Git et hors
-déploiement). Un module appelle `notify()` (ex. ready-check) : envoi dans un
-thread, jamais dans la boucle de rendu.
+déploiement). Un module appelle `notify()` (panne du serveur, ami Steam) : envoi
+dans un thread, jamais dans la boucle de rendu.
 
 APNs n'accepte que **HTTP/2** (d'où httpx[http2]) et une authentification par
 jeton JWT ES256 signé avec la clé `.p8` APNs (`certs/`, copiée par deploy),
