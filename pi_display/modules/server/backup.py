@@ -3,8 +3,10 @@
 Les bases SQLite du Pi ne sont **que** sur sa carte SD : `matches.db`
 (historique LoL, la LCU ne rend que les 20 dernières parties → irrécupérable),
 `weather.db` (série météo au-delà des ~50 j qu'Open-Meteo sait rattraper),
-`watch.db` (réglages de l'écran, `pi_settings.py`) et `push.db` (jetons APNs : sans
-eux, plus de notif tant que la montre ne s'est pas réenregistrée).
+`watch.db` (réglages de l'écran, `pi_settings.py`), `push.db` (jetons APNs : sans
+eux, plus de notif tant que la montre ne s'est pas réenregistrée) et `steam.db`
+(sessions de jeu Steam = stats de temps de jeu ; sa table `art`, cache d'images
+qui se retéléchargent, est vidée dans la copie : cf. `STRIP_TABLES`).
 `monitor.db` / `icons.db` ne sont pas gardées : elles se reconstruisent seules.
 Une fois par jour (à partir de `[server.backup] hour`), on en prend une copie
 **cohérente** (API backup de SQLite, sûre pendant les écritures) qu'on envoie
@@ -39,16 +41,29 @@ def default_files() -> list[Path]:
     from modules.system.weather import DB_PATH as WEATHER_DB
     from pi_settings import DB_PATH as WATCH_DB
     from push_apns import DB_PATH as PUSH_DB
-    return [Path(MATCHES_DB), Path(WEATHER_DB), Path(WATCH_DB), Path(PUSH_DB)]
+    from modules.steam.art import DB_PATH as STEAM_DB
+    return [Path(MATCHES_DB), Path(WEATHER_DB), Path(WATCH_DB), Path(PUSH_DB),
+            Path(STEAM_DB)]
 
 
-def snapshot_db(src: Path, dst: Path) -> None:
-    """Copie cohérente d'une base SQLite, même si elle est en cours d'écriture."""
+# Tables de pur cache, vidées dans la copie (pas sur le Pi) : la sauvegarde reste
+# petite et la restauration les reremplit au fil de l'eau.
+STRIP_TABLES: dict[str, tuple[str, ...]] = {"steam.db": ("art",)}
+
+
+def snapshot_db(src: Path, dst: Path, strip: tuple[str, ...] = ()) -> None:
+    """Copie cohérente d'une base SQLite, même si elle est en cours d'écriture ;
+    les tables `strip` y sont vidées (puis la copie compactée)."""
     source = sqlite3.connect(str(src))
     try:
         target = sqlite3.connect(str(dst))
         try:
             source.backup(target)
+            if strip:
+                for table in strip:
+                    target.execute(f'DELETE FROM "{table}"')
+                target.commit()
+                target.execute("VACUUM")
         finally:
             target.close()
     finally:
@@ -117,7 +132,7 @@ class ServerBackup:
                     if not src.exists():
                         continue
                     copy = Path(tmp) / src.name
-                    snapshot_db(src, copy)
+                    snapshot_db(src, copy, STRIP_TABLES.get(src.name, ()))
                     err = self.link.upload(copy, f"{self.dir}/{src.stem}-{day}.db")
                     if err:
                         raise RuntimeError(f"envoi de {src.name} : {err}")

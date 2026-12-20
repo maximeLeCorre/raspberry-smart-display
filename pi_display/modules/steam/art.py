@@ -1,6 +1,7 @@
 """Images d'un jeu Steam : cache disque + fonds composés + couleur d'accent.
 
-Cache SQLite `steam.db` (hors sauvegarde : les images se retéléchargent) : une
+Cache SQLite `steam.db` (sauvegardée chaque jour, sauf la table `art` : les images
+se retéléchargent) : une
 ligne par (jeu, type) = octets bruts téléchargés ; + table `plays` = fin de ta
 dernière session par jeu (actus « nouvelles depuis ta dernière session ») ; + table
 `sessions` = historique de tes parties (stats : temps par jour/semaine, top du mois). Fond = **fond de la page

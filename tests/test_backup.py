@@ -149,4 +149,25 @@ def test_bases_du_pi_en_wal_et_toutes_sauvegardees(tmp_path):
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     conn.close()
     assert [f.name for f in backup_mod.default_files()] == [
-        "matches.db", "weather.db", "watch.db", "push.db"]
+        "matches.db", "weather.db", "watch.db", "push.db", "steam.db"]
+
+
+def test_steam_db_sauvegardee_sans_le_cache_d_images(tmp_path):
+    """steam.db : sessions gardées, cache `art` vidé dans la copie (pas sur le Pi)."""
+    from modules.steam.art import ArtCache
+    (tmp_path / "remote").mkdir()
+    steam = tmp_path / "steam.db"
+    cache = ArtCache(steam)              # base ouverte (WAL), comme sur le Pi
+    cache.put(10, "background_raw", b"x" * 200_000)
+    cache._conn.execute("INSERT INTO sessions VALUES (10, 1.0, 61.0, 'Jeu')")
+    cache._conn.commit()
+    backup = ServerBackup(FakeLink(tmp_path / "remote"), {}, [steam])
+
+    assert backup.run("2026-12-20")
+    copy = tmp_path / "remote" / "steam-2026-12-20.db"
+    conn = sqlite3.connect(str(copy))
+    assert conn.execute("SELECT appid, name FROM sessions").fetchall() == [(10, "Jeu")]
+    assert conn.execute("SELECT COUNT(*) FROM art").fetchone() == (0,)
+    conn.close()
+    assert copy.stat().st_size < 100_000                     # compactée
+    assert cache.get(10, "background_raw") == b"x" * 200_000  # base du Pi intacte
