@@ -87,6 +87,34 @@ def test_succes_proches_repli_hors_fenetre():
     assert stats.closest_achievements([_ach("F", 40, when=5)]) == []
 
 
+def test_repartition_par_jeu():
+    sessions = [sess(ts(2026, 12, 19, 23, 0), ts(2026, 12, 20, 1, 0), 1, "A"),       # coupée à minuit
+                sess(ts(2026, 12, 20, 10, 0), ts(2026, 12, 20, 10, 30), 2, "B"),
+                sess(ts(2026, 12, 20, 17, 0), None, 2, "B")]                         # en cours
+    days = stats.daily_games(sessions, NOW, days=2)
+    assert days == [(date(2026, 12, 19), {1: 3600}), (date(2026, 12, 20), {1: 3600, 2: 5400})]
+    assert stats.daily(sessions, NOW, days=2) == [(date(2026, 12, 19), 3600), (date(2026, 12, 20), 9000)]
+    weeks = stats.weekly_games(sessions, NOW, weeks=2)
+    assert weeks == [(date(2026, 12, 7), {}), (date(2026, 12, 14), {1: 7200, 2: 5400})]
+    legend, bars = stats.group_games(days)
+    assert legend == [(1, 7200), (2, 5400)]                       # du plus joué au moins joué
+    assert bars == [(date(2026, 12, 19), [(1, 3600)]), (date(2026, 12, 20), [(1, 3600), (2, 5400)])]
+
+
+def test_petits_jeux_regroupes_en_autres():
+    series = [(date(2026, 12, 19), {1: 600, 2: 500, 3: 400}),
+              (date(2026, 12, 20), {4: 300, 5: 200, 6: 100, 1: 50})]
+    legend, bars = stats.group_games(series, max_games=5)
+    assert legend == [(1, 650), (2, 500), (3, 400), (4, 300), (stats.OTHERS, 300)]
+    assert bars[1][1] == [(1, 50), (4, 300), (stats.OTHERS, 300)]   # ordre de la légende (1er en bas)
+    assert sum(s for _, parts in bars for _, s in parts) == sum(s for _, s in legend)
+    legend, _ = stats.group_games(series[:1], max_games=5)          # peu de jeux : pas d'« Autres »
+    assert stats.OTHERS not in [a for a, _ in legend]
+    legend, _ = stats.group_games(series, max_games=6)              # 6 jeux pour 6 places : tous nommés
+    assert len(legend) == 6 and stats.OTHERS not in [a for a, _ in legend]
+    assert stats.group_games([(date(2026, 12, 20), {})]) == ([], [(date(2026, 12, 20), [])])
+
+
 def test_etiquettes_courtes():
     assert stats.short_hours(30) == "" and stats.short_hours(45 * 60) == "45 min"
     assert stats.short_hours(125 * 60) == "2 h 05" and stats.short_hours(12.5 * 3600) == "12 h"
@@ -158,4 +186,43 @@ def test_tuile_steam_hors_jeu(app, tmp_path):
     state = home._steam_tile_state()
     assert state[0] == "Steam" and state[1] in ("1 h 00" + chr(10) + "cette semaine", "Temps de jeu")
     home._activate("steam")
-    assert app.manual_screen == "steam" and app.screens["steam"].tab == "stats"
+    screen = app.screens["steam"]
+    assert app.manual_screen == "steam" and screen.preview and screen.stats_only
+
+
+def _no_network(steam, monkeypatch):
+    monkeypatch.setattr(steam, "_load_art", lambda appid: None)
+    for name in ("playtime", "guides", "achievements"):
+        monkeypatch.setattr(steam.web, name, lambda *a: None)
+
+
+def test_tuile_ouvre_l_apercu_apres_une_session(app, monkeypatch, tmp_path):
+    steam = app.modules["steam"]
+    steam.cache = ArtCache(tmp_path / "steam.db")
+    _no_network(steam, monkeypatch)
+    now = time.time()
+    steam.cache.save_session(9, now - 7200, now - 3600, "Ancien")
+    push(app, type="_connected")
+    push(app, type="steam", game={"appId": 1, "name": "X", "startedAt": now - 1800})
+    assert _wait(lambda: steam.session is not None)
+    steam.screen_art = pygame.Surface((800, 480))                   # habillage du jeu chargé
+    steam.accent = (1, 2, 3)
+    home, screen = app.screens["default"], app.screens["steam"]
+    home._activate("steam")                                         # en jeu : écran du jeu
+    assert not screen.preview and not screen.stats_only
+    push(app, type="steam")                                         # jeu fermé : last gardé (bilan)
+    assert _wait(lambda: steam.session is None)
+    assert steam.last is not None and steam.shown is steam.last
+    home._activate("steam")                                         # hors jeu : aperçu, même avec last
+    assert screen.stats_only and screen._art() is None and screen.accent != (1, 2, 3)
+    screen.stats_view = "proches"
+    screen._last = None
+    screen.draw(pygame.Surface((800, 480)))
+    views = {v for _, k, v in screen._zones if k == "stats_view"}
+    assert views == {"jours", "semaines", "top"} and screen.stats_view == "jours"
+    assert "tab" not in {k for _, k, _ in screen._zones}             # pas les 7 onglets du jeu
+    st = steam.play_stats()
+    assert [name for _, _, name in st["daily_games"]["legend"]] in (["Ancien", "X"], ["X", "Ancien"])
+    app.screens["steam_recap"]._zones = [(pygame.Rect(0, 0, 10, 10), "shots")]
+    app.screens["steam_recap"].handle_touch((5, 5))                 # bilan → captures : écran du jeu
+    assert not screen.preview and screen.tab == "captures" and not screen.stats_only

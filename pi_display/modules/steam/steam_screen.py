@@ -3,8 +3,9 @@
 `steam` : en-tête (logo du jeu, durée de la session) + onglets Vue, Perf, Succès,
 Guides, Amis, Captures, Stats, sur le fond de la page magasin flouté et voilé. Les
 cartes de la Vue mènent à leur onglet. Ouvert depuis la tuile du jeu de l'accueil.
-Stats = temps de jeu par jour / semaine (histogramme), top du mois, succès les
-plus proches ; sans jeu (PC éteint), l'écran ne montre que les stats.
+Stats = temps de jeu par jour / semaine (histogramme empilé par jeu), top du mois,
+succès les plus proches. Aperçu (tuile Steam hors jeu, `preview`) ou aucune session
+connue : stats seules, tous jeux, sur fond neutre (ni fond du jeu ni succès proches).
 `steam_recap` : bilan à la fermeture du jeu (durée, succès, captures, GPU max).
 
 Redessin complet quand la signature change (données du module, onglet, minute).
@@ -20,6 +21,7 @@ import pygame
 
 from inputs import ACTION_BACK
 from modules.steam import stats
+from modules.steam.art import DEFAULT_ACCENT
 from modules.steam.session import ACH_FILTERS, ACH_SORTS, filter_sort, fmt_duration
 from modules.steam.steam_web import FRIEND_SECTIONS
 from modules.system.news_screen import wrap_text
@@ -40,6 +42,10 @@ DARK = (10, 15, 24)
 CARD = (14, 20, 32, 215)
 CARD_BORDER = (38, 50, 78)
 TRACK = (34, 44, 66)
+# Morceaux des histogrammes par jeu (palette Okabe-Ito, lisible par les daltoniens) ; un
+# morceau sur deux hachuré, et la légende écrit chaque jeu dans l'ordre de l'empilement.
+GAME_COLORS = ((230, 159, 0), (86, 180, 233), (240, 228, 66), (0, 158, 115), (204, 121, 167))
+OTHERS_COLOR = (130, 140, 160)
 
 RETOUR_RECT = pygame.Rect(690, 0, 110, 58)
 LANG_LABELS = {"fr": "FR", "en": "EN"}
@@ -129,12 +135,19 @@ class _SteamBase(Screen):
     def _signature(self):
         return (self.steam.version, int(time.time() // 20), self.app.agent_connected)
 
+    @property
+    def accent(self):
+        return self.steam.accent
+
+    def _art(self) -> pygame.Surface | None:
+        return self.steam.screen_art
+
     def draw(self, surface: pygame.Surface) -> list[pygame.Rect]:
         sig = self._signature()
         if sig == self._last:
             return []
         self._last = sig
-        art = self.steam.screen_art
+        art = self._art()
         if art is not None:
             surface.blit(art, (0, 0))
         else:
@@ -152,10 +165,10 @@ class _SteamBase(Screen):
         else:
             surface.blit(self.f_logo.render(fit(s.name or "Jeu Steam", self.f_logo, 640), True, WHITE),
                          (18, 22))
-        surface.blit(self.f_text.render(subtitle, True, self.steam.accent), (18, 84))
+        surface.blit(self.f_text.render(subtitle, True, self.accent), (18, 84))
 
     def _label(self, surface, text, pos, color=None) -> None:
-        surface.blit(self.f_small.render(text.upper(), True, color or self.steam.accent), pos)
+        surface.blit(self.f_small.render(text.upper(), True, color or self.accent), pos)
 
     def _message(self, surface, rect, lines) -> None:
         y = rect.y + 16
@@ -210,6 +223,7 @@ class SteamScreen(_SteamBase):
         self.news_line = 0
         self.shot = 0
         self.stats_view = "jours"   # onglet Stats : jours / semaines / top / proches
+        self.preview = False        # aperçu des stats seules (tuile Steam hors jeu)
         self.notice = ("", 0.0)
         self._zones: list[tuple[pygame.Rect, str, object]] = []
         self._qr: dict[str, pygame.Surface] = {}
@@ -217,6 +231,18 @@ class SteamScreen(_SteamBase):
     def enter(self) -> None:
         super().enter()
         self.shot = 0
+
+    @property
+    def stats_only(self) -> bool:
+        """Stats seules, tous jeux, fond neutre : aperçu demandé ou aucune session connue."""
+        return self.preview or self.steam.shown is None
+
+    @property
+    def accent(self):
+        return DEFAULT_ACCENT if self.stats_only else self.steam.accent
+
+    def _art(self) -> pygame.Surface | None:
+        return None if self.stats_only else self.steam.screen_art
 
     def show_tab(self, tab: str) -> None:
         self.tab = tab
@@ -227,7 +253,7 @@ class SteamScreen(_SteamBase):
         return super()._signature() + (self.tab, self.guide, self.guide_top, self.friend_top,
                                        self.friend, self.ach_filter, self.ach_sort, self.ach_top,
                                        self.news_sel, self.news_top, self.news_line, self.shot,
-                                       self.stats_view, notice)
+                                       self.stats_view, self.stats_only, notice)
 
     # ---------------------------------------------------------------- entrées
     def handle_touch(self, pos):
@@ -268,10 +294,10 @@ class SteamScreen(_SteamBase):
     def _draw(self, surface) -> None:
         self._zones = []
         s = self.steam.shown
-        if s is None:              # pas de jeu (PC éteint compris) : les stats seules
+        if self.stats_only:        # aperçu, ou pas de jeu connu : les stats seules, tous jeux
             self._header_plain(surface)
-            surface.blit(self.f_text.render("TEMPS DE JEU · aucun jeu lancé sur le PC", True,
-                                            self.steam.accent), (18, 84))
+            surface.blit(self.f_text.render("TEMPS DE JEU · tous les jeux Steam", True,
+                                            self.accent), (18, 84))
             self._tab_stats(surface, None, False, pygame.Rect(CONTENT.x, TAB_Y, CONTENT.w,
                                                               CONTENT.bottom - TAB_Y))
             return
@@ -298,7 +324,7 @@ class SteamScreen(_SteamBase):
             rect = pygame.Rect(round(CONTENT.x + i * (w + gap)), TAB_Y, round(w), TAB_H)
             on = key == self.tab
             if on:
-                pygame.draw.rect(surface, self.steam.accent, rect, border_radius=8)
+                pygame.draw.rect(surface, self.accent, rect, border_radius=8)
             else:
                 card(surface, rect)
             t = self.f_text.render(label, True, DARK if on else WHITE)
@@ -332,7 +358,7 @@ class SteamScreen(_SteamBase):
         new = s.new_news()
         if new:
             text = f"Nouveau : {new[0]['title']}"
-            surface.blit(self.f_small.render(fit(text, self.f_small, r.w), True, self.steam.accent), (r.x, r.y + 100))
+            surface.blit(self.f_small.render(fit(text, self.f_small, r.w), True, self.accent), (r.x, r.y + 100))
 
     def _card_pc(self, surface, r, s, live) -> None:
         self._label(surface, "PC", r.topleft)
@@ -391,13 +417,13 @@ class SteamScreen(_SteamBase):
                          (r.x, r.y + 62))
             return
         if a["session"]:
-            t = self.f_small.render(f"+{len(a['session'])} cette session", True, self.steam.accent)
+            t = self.f_small.render(f"+{len(a['session'])} cette session", True, self.accent)
             surface.blit(t, t.get_rect(topright=(r.right, r.y)))
         big = self.f_big.render(f"{a['unlocked']} / {a['total']}", True, WHITE)
         surface.blit(big, (r.x, r.y + 24))
         pct = round(100 * a["unlocked"] / a["total"])
         surface.blit(self.f_small.render(f"{pct} %", True, DIM), (r.x + big.get_width() + 12, r.y + 44))
-        bar(surface, pygame.Rect(r.x, r.y + 72, r.w, 10), pct / 100, self.steam.accent)
+        bar(surface, pygame.Rect(r.x, r.y + 72, r.w, 10), pct / 100, self.accent)
         if a["session"]:
             last = a["session"][0]
             ago = fmt_duration(time.time() - last["when"])
@@ -423,12 +449,12 @@ class SteamScreen(_SteamBase):
             item = news[i]
             rect = pygame.Rect(CONTENT.x, CONTENT.y + 22 + row * 58, 300, 54)
             on = i == self.news_sel
-            card(surface, rect, self.steam.accent if on else CARD_BORDER)
+            card(surface, rect, self.accent if on else CARD_BORDER)
             surface.blit(self.f_text.render(fit(item["title"], self.f_text, rect.w - 24), True, WHITE),
                          (rect.x + 12, rect.y + 8))
             meta = " · ".join(x for x in ("NOUVEAU" if s.is_new(item) else "", item["kind"], ago(item["date"])) if x)
             surface.blit(self.f_tiny.render(fit(meta, self.f_tiny, rect.w - 24), True,
-                                            self.steam.accent if s.is_new(item) else DIM), (rect.x + 12, rect.y + 32))
+                                            self.accent if s.is_new(item) else DIM), (rect.x + 12, rect.y + 32))
             self._zones.append((rect, "news", i))
         self._scroll(surface, pygame.Rect(CONTENT.x, CONTENT.bottom - 40, 300, 40), "news_top",
                      self.news_top, len(news), GUIDE_ROWS)
@@ -519,7 +545,7 @@ class SteamScreen(_SteamBase):
         pygame.draw.line(surface, TRACK, plot.bottomleft, plot.bottomright, 1)
         if len(temps) < 2:
             surface.blit(self.f_small.render("Relevés en cours…", True, FAINT), (plot.x + 8, plot.centery))
-        curve(surface, plot, temps, lo, hi, self.steam.accent)
+        curve(surface, plot, temps, lo, hi, self.accent)
         surface.blit(self.f_tiny.render("maintenant", True, FAINT),
                      self.f_tiny.render("maintenant", True, FAINT).get_rect(topright=(plot.right, plot.bottom + 3)))
 
@@ -542,7 +568,7 @@ class SteamScreen(_SteamBase):
             rect = pygame.Rect(x, y, w, 40)
             on = getattr(self, attr) == key
             if on:
-                pygame.draw.rect(surface, self.steam.accent, rect, border_radius=8)
+                pygame.draw.rect(surface, self.accent, rect, border_radius=8)
             else:
                 card(surface, rect)
             t = self.f_small.render(label, True, DARK if on else WHITE)
@@ -593,7 +619,7 @@ class SteamScreen(_SteamBase):
         else:
             status = "à obtenir"
         p = self.f_small.render(pct, True, WHITE)
-        st = self.f_tiny.render(status, True, self.steam.accent if status == "cette session" else DIM)
+        st = self.f_tiny.render(status, True, self.accent if status == "cette session" else DIM)
         right_w = max(p.get_width(), st.get_width())
         surface.blit(p, p.get_rect(topright=(r.right, r.y)))
         surface.blit(st, st.get_rect(topright=(r.right, r.y + 20)))
@@ -640,7 +666,7 @@ class SteamScreen(_SteamBase):
             g = guides[i]
             rect = pygame.Rect(CONTENT.x, CONTENT.y + 22 + row * 58, 360, 54)
             on = i == self.guide
-            card(surface, rect, self.steam.accent if on else CARD_BORDER)
+            card(surface, rect, self.accent if on else CARD_BORDER)
             surface.blit(self.f_text.render(fit(g["title"], self.f_text, rect.w - 24), True, WHITE),
                          (rect.x + 12, rect.y + 8))
             votes = f"{g['positive']} % positifs" if g["positive"] is not None else "pas encore noté"
@@ -667,7 +693,7 @@ class SteamScreen(_SteamBase):
             y += 21
         qr = self._qr_for(g["id"])
         button = pygame.Rect(x, panel.bottom - 104, w - (104 if qr else 0), 92)
-        pygame.draw.rect(surface, self.steam.accent, button, border_radius=10)
+        pygame.draw.rect(surface, self.accent, button, border_radius=10)
         t = self.f_text.render("Ouvrir sur le PC", True, DARK)
         surface.blit(t, t.get_rect(center=(button.centerx, button.centery - 8)))
         notice = self.notice[0] if time.monotonic() - self.notice[1] < 4 else "dans le navigateur de Steam"
@@ -714,7 +740,7 @@ class SteamScreen(_SteamBase):
         hist = s.players_hist
         if len(hist) >= 2:
             vals = [v for _t, v in hist]
-            curve(surface, plot, hist, min(vals) * 0.95, max(vals) * 1.05 + 1, self.steam.accent)
+            curve(surface, plot, hist, min(vals) * 0.95, max(vals) * 1.05 + 1, self.accent)
             surface.blit(self.f_tiny.render(f"Session : de {number(min(vals))} à {number(max(vals))}", True, DIM),
                          (x, plot.bottom + 10))
         else:
@@ -763,7 +789,7 @@ class SteamScreen(_SteamBase):
 
     def _friend_row(self, surface, rect, f) -> None:
         if f["same"]:
-            pygame.draw.rect(surface, self.steam.accent, rect, width=2, border_radius=8)
+            pygame.draw.rect(surface, self.accent, rect, width=2, border_radius=8)
         tag = "MÊME JEU" if f["same"] else "EN JEU" if f["game"] else f["state"].upper()
         t = self.f_tiny.render(tag, True, DIM)
         surface.blit(t, t.get_rect(midright=(rect.right - 10, rect.centery)))
@@ -771,26 +797,26 @@ class SteamScreen(_SteamBase):
         surface.blit(self.f_text.render(fit(f["name"], self.f_text, w), True,
                                         WHITE if f["rank"] < 4 else FAINT), (rect.x + 8, rect.y + 3))
         detail = f"joue à {f['game']}" if f["game"] else f["state"]
-        color = self.steam.accent if f["same"] else GREEN if f["game"] else DIM
+        color = self.accent if f["same"] else GREEN if f["game"] else DIM
         surface.blit(self.f_tiny.render(fit(detail, self.f_tiny, w), True, color), (rect.x + 8, rect.y + 24))
         if f["id"]:
             self._zones.append((rect, "friend", f["id"]))
 
     def _friend_card(self, surface, rect, f) -> None:
         """Fiche d'un ami : discussion ou rejoindre sa partie, sur le PC (client Steam)."""
-        card(surface, rect, self.steam.accent if f["same"] else CARD_BORDER)
+        card(surface, rect, self.accent if f["same"] else CARD_BORDER)
         x, w = rect.x + 16, rect.w - 32
         surface.blit(self.f_mid.render(fit(f["name"], self.f_mid, w), True, WHITE), (x, rect.y + 14))
         detail = f"joue à {f['game']}" if f["game"] else f["state"]
         surface.blit(self.f_text.render(fit(detail, self.f_text, w), True,
-                                        self.steam.accent if f["same"] else DIM), (x, rect.y + 46))
+                                        self.accent if f["same"] else DIM), (x, rect.y + 46))
         buttons = [("Ouvrir la discussion sur le PC", ("chat", f["id"]))]
         if f["game"]:
             buttons.append(("Rejoindre sa partie", ("join", f["id"])))
         y = rect.y + 80
         for label, value in buttons:
             btn = pygame.Rect(x, y, w, 52)
-            pygame.draw.rect(surface, self.steam.accent, btn, border_radius=10)
+            pygame.draw.rect(surface, self.accent, btn, border_radius=10)
             t = self.f_text.render(label, True, DARK)
             surface.blit(t, t.get_rect(center=btn.center))
             self._zones.append((btn, "friend_action", value))
@@ -817,7 +843,7 @@ class SteamScreen(_SteamBase):
             return
         self.shot = min(self.shot, len(shots) - 1)
         current = shots[self.shot]
-        card(surface, big, self.steam.accent)
+        card(surface, big, self.accent)
         img = self.steam.shot_images.get(current["name"])
         inner = big.inflate(-4, -4)
         if img is not None:
@@ -848,7 +874,7 @@ class SteamScreen(_SteamBase):
                 surface.blit(pygame.transform.smoothscale(thumb, rect.size), rect)
             else:
                 card(surface, rect)
-            pygame.draw.rect(surface, self.steam.accent if i == self.shot else CARD_BORDER, rect, width=2,
+            pygame.draw.rect(surface, self.accent if i == self.shot else CARD_BORDER, rect, width=2,
                              border_radius=6)
             label = time.strftime("%H:%M", time.localtime(shot.get("at") or 0))
             surface.blit(self.f_tiny.render(label + (" · affichée" if i == self.shot else ""), True, WHITE),
@@ -875,7 +901,7 @@ class SteamScreen(_SteamBase):
             rect = pygame.Rect(x, area.y, self.f_small.size(label)[0] + 26, 40)
             on = key == self.stats_view
             if on:
-                pygame.draw.rect(surface, self.steam.accent, rect, border_radius=8)
+                pygame.draw.rect(surface, self.accent, rect, border_radius=8)
             else:
                 card(surface, rect)
             t = self.f_small.render(label, True, DARK if on else WHITE)
@@ -889,45 +915,87 @@ class SteamScreen(_SteamBase):
         if self.stats_view == "jours":
             labels = [(stats.WEEKDAYS[d.weekday()], "auj." if i == len(st["daily"]) - 1 else str(d.day))
                       for i, (d, _) in enumerate(st["daily"])]
-            self._histogram(surface, body, [v for _, v in st["daily"]], labels, "par jour")
+            self._histogram(surface, body, st["daily_games"], labels, "par jour")
         elif self.stats_view == "semaines":
             labels = [(f"{d.day:02d}/{d.month:02d}", "en cours" if i == len(st["weekly"]) - 1 else "")
                       for i, (d, _) in enumerate(st["weekly"])]
-            self._histogram(surface, body, [v for _, v in st["weekly"]], labels, "par semaine (lundi)")
+            self._histogram(surface, body, st["weekly_games"], labels, "par semaine (lundi)")
         elif self.stats_view == "top":
             self._top_month(surface, body, st)
         else:
             self._closest(surface, body, s)
 
-    def _histogram(self, surface, rect, values, labels, what: str) -> None:
-        """Barres verticales, durée écrite au-dessus de chacune, date en dessous."""
+    def _histogram(self, surface, rect, by_game, labels, what: str) -> None:
+        """Barres verticales empilées par jeu (légende en haut, dans l'ordre de l'empilement :
+        le 1er jeu en bas), durée totale écrite au-dessus de chaque barre, date en dessous."""
         card(surface, rect)
         inner = rect.inflate(-24, -16)
+        bars = by_game["bars"]
+        values = [sum(secs for _, secs in parts) for _, parts in bars]
         if not any(v >= 60 for v in values):
             self._label(surface, f"Temps de jeu {what}", inner.topleft)
             surface.blit(self.f_text.render("Aucune session Steam sur cette période.", True, FAINT),
                          (inner.x, inner.y + 34))
             return
+        styles = self._legend(surface, pygame.Rect(inner.x, inner.y, inner.w, 40), by_game["legend"])
         top = max(values)
         n = len(values)
         slot = inner.w / n
         bar_w = min(42, round(slot * 0.66))
-        chart = pygame.Rect(inner.x, inner.y + 20, inner.w, inner.h - 20 - 40)
+        chart = pygame.Rect(inner.x, inner.y + 48 + 20, inner.w, inner.h - 48 - 20 - 40)
         pygame.draw.line(surface, CARD_BORDER, (chart.x, chart.bottom), (chart.right, chart.bottom), 2)
-        for i, (v, (line1, line2)) in enumerate(zip(values, labels)):
+        for i, (v, (_, parts), (line1, line2)) in enumerate(zip(values, bars, labels)):
             cx = round(inner.x + slot * (i + 0.5))
             last = i == n - 1
-            h = round(chart.h * v / top) if v >= 60 else 0
+            h = max(round(chart.h * v / top), 4) if v >= 60 else 0
             if h:
-                b = pygame.Rect(cx - bar_w // 2, chart.bottom - max(h, 4), bar_w, max(h, 4))
-                pygame.draw.rect(surface, WHITE if last else self.steam.accent, b,
-                                 border_top_left_radius=5, border_top_right_radius=5)
+                b = pygame.Rect(cx - bar_w // 2, chart.bottom - h, bar_w, h)
+                done = 0.0
+                for appid, secs in parts:          # bornes cumulées : pas de trou d'arrondi
+                    y0 = b.bottom - round(h * done / v)
+                    done += secs
+                    y1 = b.bottom - round(h * done / v)
+                    if y0 > y1:
+                        self._segment(surface, pygame.Rect(b.x, y1, b.w, y0 - y1), *styles[appid],
+                                      top=y1 == b.y)
                 val = self.f_tiny.render(stats.short_hours(v), True, WHITE)
                 surface.blit(val, val.get_rect(midbottom=(cx, b.y - 3)))
             for k, text in enumerate((line1, line2)):
                 if text:
                     lab = self.f_tiny.render(text, True, WHITE if last else DIM)
                     surface.blit(lab, lab.get_rect(midtop=(cx, chart.bottom + 5 + 17 * k)))
+
+    def _legend(self, surface, rect, legend) -> dict:
+        """Une case par jeu (pastille au motif de ses morceaux, nom, temps sur la période) ;
+        renvoie {appid: (couleur, hachuré)}."""
+        styles = {}
+        w = rect.w / max(len(legend), 1)
+        for i, (appid, secs, name) in enumerate(legend):
+            style = ((OTHERS_COLOR, False) if appid == stats.OTHERS
+                     else (GAME_COLORS[i % len(GAME_COLORS)], i % 2 == 1))
+            styles[appid] = style
+            x = round(rect.x + i * w)
+            self._segment(surface, pygame.Rect(x, rect.y + 3, 16, 16), *style, top=True)
+            text_w = round(w) - 22 - 6
+            surface.blit(self.f_small.render(fit(name, self.f_small, text_w), True, WHITE), (x + 22, rect.y + 2))
+            surface.blit(self.f_tiny.render(fit(fmt_duration(secs), self.f_tiny, text_w), True, DIM),
+                         (x + 22, rect.y + 22))
+        return styles
+
+    @staticmethod
+    def _segment(surface, rect, color, hatched: bool, top: bool = False) -> None:
+        """Morceau de barre : plein, ou hachuré en diagonale (lisible sans les couleurs) ;
+        fin trait sombre au-dessus pour séparer deux jeux."""
+        radius = 5 if top else 0
+        pygame.draw.rect(surface, color, rect, border_top_left_radius=radius, border_top_right_radius=radius)
+        if hatched:
+            clip = surface.get_clip()
+            surface.set_clip(rect.clip(clip) if clip else rect)
+            for k in range(-rect.h, rect.w, 8):
+                pygame.draw.line(surface, DARK, (rect.x + k, rect.bottom), (rect.x + k + rect.h, rect.y), 2)
+            surface.set_clip(clip)
+        if not top and rect.h > 2:
+            pygame.draw.line(surface, DARK, rect.topleft, (rect.right - 1, rect.y), 1)
 
     def _top_month(self, surface, rect, st) -> None:
         """Jeux les plus joués depuis le 1er du mois : rang, nom, barre, durée, sessions."""
@@ -945,7 +1013,7 @@ class SteamScreen(_SteamBase):
         best = top[0]["seconds"] or 1
         for i, g in enumerate(top):
             y = inner.y + 28 + i * row_h
-            surface.blit(self.f_mid.render(str(i + 1), True, self.steam.accent), (inner.x, y + 2))
+            surface.blit(self.f_mid.render(str(i + 1), True, self.accent), (inner.x, y + 2))
             dur = self.f_text.render(fmt_duration(g["seconds"]), True, WHITE)
             surface.blit(dur, dur.get_rect(topright=(inner.right, y)))
             n = g["sessions"]
@@ -953,7 +1021,7 @@ class SteamScreen(_SteamBase):
             surface.blit(sub, sub.get_rect(topright=(inner.right, y + 22)))
             name_w = inner.w - 36 - 110
             surface.blit(self.f_text.render(fit(g["name"], self.f_text, name_w), True, WHITE), (inner.x + 36, y))
-            bar(surface, pygame.Rect(inner.x + 36, y + 26, name_w, 10), g["seconds"] / best, self.steam.accent)
+            bar(surface, pygame.Rect(inner.x + 36, y + 26, name_w, 10), g["seconds"] / best, self.accent)
 
     def _closest(self, surface, rect, s) -> None:
         """Succès non obtenus rares mais atteignables du jeu affiché (2 colonnes × 4)."""
@@ -994,10 +1062,7 @@ class SteamRecapScreen(_SteamBase):
             if rect.collidepoint(pos):
                 if kind == "home":
                     return ACTION_BACK
-                steam_screen = self.app.screens["steam"]
-                steam_screen.show_tab("captures")
-                self.app.manual_screen = "steam"
-                self.app.set_screen("steam")
+                self.steam.open_screen("captures")      # captures de la dernière session
                 return None
         return None
 
@@ -1024,7 +1089,7 @@ class SteamRecapScreen(_SteamBase):
         for i, (label, value, sub) in enumerate(tiles):
             rect = pygame.Rect(CONTENT.x + i * (w + 10), 120, w, 112)
             card(surface, rect)
-            l = self.f_small.render(label.upper(), True, self.steam.accent)
+            l = self.f_small.render(label.upper(), True, self.accent)
             surface.blit(l, l.get_rect(midtop=(rect.centerx, rect.y + 14)))
             v = self.f_big.render(value, True, WHITE)
             surface.blit(v, v.get_rect(center=(rect.centerx, rect.centery + 2)))
@@ -1048,7 +1113,7 @@ class SteamRecapScreen(_SteamBase):
 
     def _button(self, surface, rect, label, kind, primary) -> None:
         if primary:
-            pygame.draw.rect(surface, self.steam.accent, rect, border_radius=10)
+            pygame.draw.rect(surface, self.accent, rect, border_radius=10)
         else:
             card(surface, rect)
         t = self.f_text.render(label, True, DARK if primary else WHITE)

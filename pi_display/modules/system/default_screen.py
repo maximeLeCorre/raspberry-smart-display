@@ -763,7 +763,10 @@ class DefaultScreen(Screen):
         elif tid == "news":
             self._open_news(None)
         elif tid == "steam" and self.steam is not None:
-            self.steam.open_screen(None if self._game() is not None else "stats")
+            if self._game() is not None:
+                self.steam.open_screen()              # en jeu : écran du jeu
+            else:
+                self.steam.open_stats()               # sinon : aperçu du temps de jeu
 
     def _open_news(self, article) -> None:
         news = self.app.screens.get("news")
