@@ -16,7 +16,7 @@ Disposition (cadres dans le fond default.png, cf. tools/gen_default_bg.py) :
   jeu (panneaux semi-transparents par-dessus), la colonne de gauche montre son logo
   et une carte « En jeu » (session, joueurs, ami sur le jeu, GPU chaud), la date
   prend la couleur du jeu et une tuile « En jeu » ouvre l'écran du jeu. Hors jeu,
-  dès qu'une session Steam est connue, une tuile « Steam » (temps de la semaine)
+  dès qu'une session Steam est connue, une tuile « Jeux » (temps des 7 derniers jours, Steam + League)
   ouvre l'onglet Stats de l'écran du jeu (marche PC éteint).
 
 ⚠️ Les constantes de géométrie ci-dessous doivent rester alignées avec
@@ -647,8 +647,8 @@ class DefaultScreen(Screen):
         s = self._game()
         if s is None:                     # pas de jeu : tuile des stats (temps de jeu)
             from modules.steam.session import fmt_duration
-            week = self.steam.play_stats()["week"]
-            return ("Steam", f"{fmt_duration(week)}\ncette semaine" if week >= 60 else "Temps de jeu",
+            last7 = self.steam.play_stats()["last7"]      # 7 jours glissants, pas la semaine calendaire
+            return ("Jeux", f"{fmt_duration(last7)}\nsur 7 jours" if last7 >= 60 else "Temps de jeu",
                     DIM, False, True)
         lines = [s.name or "Jeu Steam"]
         if self.steam.gpu_hot():

@@ -3,9 +3,9 @@
 `steam` : en-tête (logo du jeu, durée de la session) + onglets Vue, Perf, Succès,
 Guides, Amis, Captures, Stats, sur le fond de la page magasin flouté et voilé. Les
 cartes de la Vue mènent à leur onglet. Ouvert depuis la tuile du jeu de l'accueil.
-Stats = temps de jeu par jour / semaine (histogramme empilé par jeu), top du mois,
-succès les plus proches. Aperçu (tuile Steam hors jeu, `preview`) ou aucune session
-connue : stats seules, tous jeux, sur fond neutre (ni fond du jeu ni succès proches).
+Stats = temps de jeu sur 7 jours glissants / par semaine / par mois (histogramme empilé par jeu), top du mois,
+succès les plus proches. Aperçu « Jeux » (tuile hors jeu, `preview`) ou aucune session
+connue : stats seules, tous jeux (Steam + League…), sur fond neutre (ni fond du jeu ni succès proches).
 `steam_recap` : bilan à la fermeture du jeu (durée, succès, captures, GPU max).
 
 Redessin complet quand la signature change (données du module, onglet, minute).
@@ -52,7 +52,7 @@ LANG_LABELS = {"fr": "FR", "en": "EN"}
 GUIDE_ROWS = 4                  # guides visibles à la fois (▲/▼ pour les autres)
 TABS = [("vue", "Vue"), ("actus", "Actus"), ("perf", "Perf"), ("succes", "Succès"), ("guides", "Guides"),
         ("amis", "Amis"), ("captures", "Captures"), ("stats", "Stats")]
-STATS_VIEWS = (("jours", "14 jours"), ("semaines", "8 semaines"), ("top", "Top du mois"),
+STATS_VIEWS = (("jours", "7 jours"), ("semaines", "Semaines"), ("mois", "Mois"), ("top", "Top du mois"),
                ("proches", "Succès proches"))
 TAB_Y, TAB_H = 116, 46
 CONTENT = pygame.Rect(12, 174, 776, 294)
@@ -222,8 +222,8 @@ class SteamScreen(_SteamBase):
         self.news_top = 0
         self.news_line = 0
         self.shot = 0
-        self.stats_view = "jours"   # onglet Stats : jours / semaines / top / proches
-        self.preview = False        # aperçu des stats seules (tuile Steam hors jeu)
+        self.stats_view = "jours"   # onglet Stats : jours (7 glissants) / semaines / mois / top / proches
+        self.preview = False        # aperçu des stats seules (tuile « Jeux » hors jeu)
         self.notice = ("", 0.0)
         self._zones: list[tuple[pygame.Rect, str, object]] = []
         self._qr: dict[str, pygame.Surface] = {}
@@ -296,8 +296,9 @@ class SteamScreen(_SteamBase):
         s = self.steam.shown
         if self.stats_only:        # aperçu, ou pas de jeu connu : les stats seules, tous jeux
             self._header_plain(surface)
-            surface.blit(self.f_text.render("TEMPS DE JEU · tous les jeux Steam", True,
-                                            self.accent), (18, 84))
+            sources = self.steam.play_stats()["sources"]
+            what = "tous les jeux Steam" if len(sources) == 1 else " + ".join(sources)
+            surface.blit(self.f_text.render(f"TEMPS DE JEU · {what}", True, self.accent), (18, 84))
             self._tab_stats(surface, None, False, pygame.Rect(CONTENT.x, TAB_Y, CONTENT.w,
                                                               CONTENT.bottom - TAB_Y))
             return
@@ -310,7 +311,7 @@ class SteamScreen(_SteamBase):
         getattr(self, f"_tab_{self.tab}")(surface, s, live)
 
     def _header_plain(self, surface) -> None:
-        surface.blit(self.f_logo.render("Steam", True, WHITE), (18, 22))
+        surface.blit(self.f_logo.render("Jeux", True, WHITE), (18, 22))     # aperçu : Steam + hors Steam
         self._retour(surface)
 
     def _retour(self, surface) -> None:
@@ -908,18 +909,26 @@ class SteamScreen(_SteamBase):
             surface.blit(t, t.get_rect(center=rect.center))
             self._zones.append((rect, "stats_view", key))
             x = rect.right + 6
-        totals = f"Aujourd'hui {fmt_duration(st['today'])} · semaine {fmt_duration(st['week'])}"
+        totals = f"Aujourd'hui {fmt_duration(st['today'])} · 7 jours {fmt_duration(st['last7'])}"
         t = self.f_small.render(fit(totals, self.f_small, area.right - x - 10), True, DIM)
         surface.blit(t, t.get_rect(midright=(area.right, area.y + 20)))
         body = pygame.Rect(area.x, area.y + 48, area.w, area.h - 48)
         if self.stats_view == "jours":
-            labels = [(stats.WEEKDAYS[d.weekday()], "auj." if i == len(st["daily"]) - 1 else str(d.day))
-                      for i, (d, _) in enumerate(st["daily"])]
-            self._histogram(surface, body, st["daily_games"], labels, "par jour")
+            bars = st["daily_games"]["bars"]
+            labels = [(stats.WEEKDAYS[d.weekday()], "auj." if i == len(bars) - 1 else str(d.day))
+                      for i, (d, _) in enumerate(bars)]
+            self._histogram(surface, body, st["daily_games"], labels, "sur 7 jours")
         elif self.stats_view == "semaines":
-            labels = [(f"{d.day:02d}/{d.month:02d}", "en cours" if i == len(st["weekly"]) - 1 else "")
-                      for i, (d, _) in enumerate(st["weekly"])]
+            bars = st["weekly_games"]["bars"]
+            labels = [(f"{d.day:02d}/{d.month:02d}", "en cours" if i == len(bars) - 1 else "")
+                      for i, (d, _) in enumerate(bars)]
             self._histogram(surface, body, st["weekly_games"], labels, "par semaine (lundi)")
+        elif self.stats_view == "mois":
+            bars = st["monthly_games"]["bars"]
+            labels = [(stats.MONTHS_SHORT[d.month - 1],
+                       "en cours" if i == len(bars) - 1 else str(d.year) if i == 0 or d.month == 1 else "")
+                      for i, (d, _) in enumerate(bars)]
+            self._histogram(surface, body, st["monthly_games"], labels, "par mois")
         elif self.stats_view == "top":
             self._top_month(surface, body, st)
         else:

@@ -1,8 +1,10 @@
-"""Statistiques Steam (calculs purs, testés) : temps de jeu par jour et par semaine
-(répartis par jeu), top des jeux du mois, succès « les plus proches ».
+"""Statistiques des jeux (Steam + jeux hors Steam des autres modules, ex. League ;
+calculs purs, testés) : temps de jeu sur les 7 derniers jours
+glissants, par semaine et par mois (répartis par jeu), top des jeux du mois, succès
+« les plus proches ».
 
 Les sessions viennent de la table `sessions` de `steam.db` (une ligne par partie :
-jeu, début, fin) + la session en cours (fin = maintenant). Jours et semaines en
+jeu, début, fin) + la session en cours (fin = maintenant). Jours, semaines et mois en
 heure **locale** ; une session à cheval sur minuit est coupée entre les deux jours.
 """
 
@@ -12,6 +14,8 @@ from datetime import date, datetime, timedelta
 
 MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
           "septembre", "octobre", "novembre", "décembre")
+MONTHS_SHORT = ("janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.",
+                "nov.", "déc.")
 WEEKDAYS = ("lun", "mar", "mer", "jeu", "ven", "sam", "dim")
 
 # Succès « proches » : pas encore obtenus, obtenus par NEAR_MIN à NEAR_MAX % des joueurs
@@ -22,6 +26,14 @@ NEAR_MIN, NEAR_MAX = 2.0, 50.0
 # sont regroupés sous OTHERS = « Autres »).
 MAX_GAMES = 5
 OTHERS = 0
+
+
+def merge_sessions(steam, others) -> list[dict]:
+    """Sessions Steam + parties hors Steam (`Module.play_sessions`, appid < 0). Un jeu compté
+    des deux côtés (même nom, ex. raccourci Steam vers League) ne garde que la source hors
+    Steam, plus fiable (durées exactes) : pas de double comptage."""
+    names = {(o.get("name") or "").casefold() for o in others} - {""}
+    return [s for s in steam if (s.get("name") or "").casefold() not in names] + list(others)
 
 
 def _midnight(d: date) -> float:
@@ -49,7 +61,7 @@ def per_day(sessions, now: float) -> dict[date, float]:
     return {d: sum(g.values()) for d, g in per_day_games(sessions, now).items()}
 
 
-def daily_games(sessions, now: float, days: int = 14) -> list[tuple[date, dict[int, float]]]:
+def daily_games(sessions, now: float, days: int = 7) -> list[tuple[date, dict[int, float]]]:
     """Les `days` derniers jours (aujourd'hui en dernier) : {appid: secondes}, vide sans jeu."""
     totals = per_day_games(sessions, now)
     today = datetime.fromtimestamp(now).date()
@@ -70,7 +82,26 @@ def weekly_games(sessions, now: float, weeks: int = 8) -> list[tuple[date, dict[
     return [(m, out[m]) for m in starts]
 
 
-def daily(sessions, now: float, days: int = 14) -> list[tuple[date, float]]:
+def month_starts(now: float, months: int) -> list[date]:
+    """1ers des `months` derniers mois (le courant en dernier)."""
+    d = datetime.fromtimestamp(now).date()
+    index = d.year * 12 + d.month - 1
+    return [date(i // 12, i % 12 + 1, 1) for i in range(index - months + 1, index + 1)]
+
+
+def monthly_games(sessions, now: float, months: int = 6) -> list[tuple[date, dict[int, float]]]:
+    """Les `months` derniers mois calendaires (1er de chaque mois, le courant en dernier)."""
+    starts = month_starts(now, months)
+    out: dict[date, dict[int, float]] = {m: {} for m in starts}
+    for day, games in per_day_games(sessions, now).items():
+        month = out.get(day.replace(day=1))
+        if month is not None:
+            for appid, secs in games.items():
+                month[appid] = month.get(appid, 0.0) + secs
+    return [(m, out[m]) for m in starts]
+
+
+def daily(sessions, now: float, days: int = 7) -> list[tuple[date, float]]:
     """Les `days` derniers jours (aujourd'hui en dernier), jours sans jeu à 0."""
     return [(d, sum(g.values())) for d, g in daily_games(sessions, now, days)]
 
@@ -78,6 +109,11 @@ def daily(sessions, now: float, days: int = 14) -> list[tuple[date, float]]:
 def weekly(sessions, now: float, weeks: int = 8) -> list[tuple[date, float]]:
     """Les `weeks` dernières semaines (lundi de chaque semaine, la courante en dernier)."""
     return [(d, sum(g.values())) for d, g in weekly_games(sessions, now, weeks)]
+
+
+def monthly(sessions, now: float, months: int = 6) -> list[tuple[date, float]]:
+    """Les `months` derniers mois (1er de chaque mois, le courant en dernier)."""
+    return [(d, sum(g.values())) for d, g in monthly_games(sessions, now, months)]
 
 
 def group_games(series, max_games: int = MAX_GAMES):
