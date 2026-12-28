@@ -237,7 +237,7 @@ home_line = ""
 refresh_seconds = 60         # prochains passages : intervalle minimal
 night_hours = [1, 5]         # [début, fin[ en heures locales
 night_refresh_minutes = 15
-messages_minutes = 5         # info trafic (une requête par ligne : 2 × 288 = 576/j)
+messages_minutes = 5         # info trafic (1 requête pour tout le réseau : 288/j)
 
 [transit.lines]
 # Lignes de la gare : id IDFM = lettre affichée (info trafic suivie pour chacune),
