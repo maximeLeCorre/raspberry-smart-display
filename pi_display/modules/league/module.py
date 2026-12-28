@@ -32,6 +32,8 @@ from riot_web import (PATCH_TTL, Champions, ItemPrices, RiotWeb, build_player_in
 from store import Store
 from pi_settings import PiSettings
 
+PLAY_ID, PLAY_NAME = -1, "League of Legends"   # « jeu » League dans les stats Jeux (module steam)
+
 LIVE_STEP = 10                         # s de jeu entre deux points en direct
 TEAM_IDS = {"ORDER": 100, "CHAOS": 200}
 TIMELINE_BACKFILL = 20                 # parties récentes dont on veut la timeline
@@ -118,6 +120,12 @@ class LeagueModule(Module):
     def on_disconnected(self) -> None:
         self.postgame_return = None
         self._timeline_queue, self._timeline_pending = [], None
+
+    def play_sessions(self, since: float) -> list[dict]:
+        """Parties terminées de l'historique (store) : début = `gameCreation`, fin = début +
+        durée. La partie en cours n'y est qu'une fois finie (synchro de fin de partie)."""
+        return [{"appid": PLAY_ID, "name": PLAY_NAME, "started": ms / 1000, "ended": ms / 1000 + dur}
+                for ms, dur in self.store.play_spans(int(since * 1000))]
 
     def tick(self) -> None:
         self._maybe_sync()

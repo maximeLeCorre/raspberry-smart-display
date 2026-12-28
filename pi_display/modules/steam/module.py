@@ -7,8 +7,9 @@ Le Pi fait l'internet (`steam_web.py`) : fond de la page magasin + logo
 guides (clé `STEAM_API_KEY` du .env du Pi pour ces trois derniers).
 
 Chaque session est gardée dans `steam.db` (table `sessions`, réécrite /min en jeu) :
-onglet Stats = temps de jeu par jour/semaine (réparti par jeu), top du mois (`stats.py`).
-Hors jeu (PC éteint compris), la tuile Steam de l'accueil (dès qu'une session est
+onglet Stats = temps de jeu sur 7 jours glissants / par semaine / par mois (réparti par jeu), top du mois (`stats.py`),
+parties des jeux hors Steam des autres modules comprises (`Module.play_sessions`, ex. League).
+Hors jeu (PC éteint compris), la tuile « Jeux » de l'accueil (dès qu'une partie est
 connue) ouvre un **aperçu** des stats seules, tous jeux, sur fond neutre (`open_stats`).
 
 Pendant le jeu : accueil habillé (fond, logo, carte « En jeu », tuile du jeu →
@@ -22,6 +23,7 @@ from __future__ import annotations
 import base64
 import time
 from collections import deque
+from datetime import datetime
 
 import pygame
 
@@ -41,6 +43,7 @@ PERF_HISTORY_SECONDS = 30 * 60
 MAX_SHOTS = 8
 SESSION_SAVE_SECONDS = 60
 SCREEN = (800, 480)
+WEEKS, MONTHS = 8, 6          # onglet Stats : histogrammes des dernières semaines / derniers mois
 
 
 class SteamModule(Module):
@@ -248,38 +251,55 @@ class SteamModule(Module):
 
     # ------------------------------------------------------------ stats
     def play_stats(self, now: float | None = None) -> dict:
-        """Temps de jeu (14 jours, 8 semaines), top du mois et totaux, session en cours
+        """Temps de jeu (7 derniers jours glissants, 8 semaines, 6 mois), top du mois et totaux
+        (`last7` = aujourd'hui + les 6 jours précédents, pas la semaine calendaire), session en cours
         comprise. Lu dans `steam.db` au plus une fois par minute (ou si une session change)."""
         now = now or time.time()
         key = (int(now // 60), self._saved_sessions, self.session is not None)
         if self._stats is not None and self._stats[0] == key:
             return self._stats[1]
-        since = min(now - 9 * 7 * 86400, stats.month_start(now))
+        first = stats.month_starts(now, MONTHS)[0]
+        since = min(now - (WEEKS + 1) * 7 * 86400, datetime(first.year, first.month, 1).timestamp())
         sessions = self.cache.sessions(since)
         s = self.session
         if s is not None:          # en cours : remplace sa ligne (écrite il y a moins d'1 min)
             sessions = [x for x in sessions if (x["appid"], x["started"]) != (s.appid, s.started)]
             sessions.append({"appid": s.appid, "started": s.started, "ended": now, "name": s.name})
+        others = self._other_sessions(since)
+        sessions = stats.merge_sessions(sessions, others)
         games = stats.top_month(sessions, now, None)
         top = games[:5]
         for g in top:
             if not g["name"]:
                 g["name"] = self._game_name(g["appid"])
-        days, weeks = stats.daily(sessions, now), stats.weekly(sessions, now)
+        days = stats.daily(sessions, now, 7)
         names = {int(x["appid"]): x["name"] for x in sorted(sessions, key=lambda x: x["started"])
                  if x.get("name")}
         by_game = {}
-        for key, series in (("daily_games", stats.daily_games(sessions, now)),
-                            ("weekly_games", stats.weekly_games(sessions, now))):
+        for key, series in (("daily_games", stats.daily_games(sessions, now, 7)),
+                            ("weekly_games", stats.weekly_games(sessions, now, WEEKS)),
+                            ("monthly_games", stats.monthly_games(sessions, now, MONTHS))):
             legend, bars = stats.group_games(series)
             legend = [(a, secs, "Autres" if a == stats.OTHERS else names.get(a) or self._game_name(a))
                       for a, secs in legend]
             by_game[key] = {"legend": legend, "bars": bars}
-        out = {"daily": days, "weekly": weeks, **by_game, "top": top, "month": stats.month_label(now),
-               "today": days[-1][1], "week": weeks[-1][1],
+        out = {"daily": days, **by_game, "top": top, "month": stats.month_label(now),
+               "today": days[-1][1], "last7": sum(v for _, v in days),
                "month_total": sum(g["seconds"] for g in games),
+               "sources": ["Steam"] + sorted({o["name"] for o in others}),
                "known": bool(sessions) or self.cache.has_sessions()}
         self._stats = (key, out)
+        return out
+
+    def _other_sessions(self, since: float) -> list[dict]:
+        """Parties des jeux hors Steam (autres modules actifs, ex. League) depuis `since`."""
+        out = []
+        for name, module in self.app.modules.items():
+            if module is not self:
+                try:
+                    out += module.play_sessions(since)
+                except Exception as e:        # une source cassée ne prive pas des stats Steam
+                    print(f"[steam] temps de jeu de {name} illisible : {e}")
         return out
 
     def _game_name(self, appid: int) -> str:
@@ -386,7 +406,7 @@ class SteamModule(Module):
         self.app.set_screen("steam")
 
     def open_stats(self) -> None:
-        """Tuile Steam hors jeu : aperçu du temps de jeu (même après la fin d'une session)."""
+        """Tuile « Jeux » hors jeu : aperçu du temps de jeu (même après la fin d'une session)."""
         self.open_screen(preview=True)
 
     def friend_action(self, action: str, steam_id: str) -> bool:

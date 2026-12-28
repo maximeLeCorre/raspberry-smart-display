@@ -4,7 +4,7 @@ Cache SQLite `steam.db` (sauvegardée chaque jour, sauf la table `art` : les ima
 se retéléchargent) : une
 ligne par (jeu, type) = octets bruts téléchargés ; + table `plays` = fin de ta
 dernière session par jeu (actus « nouvelles depuis ta dernière session ») ; + table
-`sessions` = historique de tes parties (stats : temps par jour/semaine, top du mois). Fond = **fond de la page
+`sessions` = historique de tes parties (stats : temps sur 7 jours / par semaine / par mois, top du mois). Fond = **fond de la page
 magasin** (`background_raw`, souvent en WebP), à défaut la bannière
 `library_hero`, puis l'en-tête `header`.
 

@@ -44,3 +44,9 @@ class Module:
 
     def tick(self) -> None:
         """Appelé à chaque frame (tâches périodiques légères)."""
+
+    def play_sessions(self, since: float) -> list[dict]:
+        """Parties d'un jeu hors Steam pour les stats « Jeux » (temps de jeu) : [{appid,
+        name, started, ended}] (epoch s) commencées depuis `since` ; `appid` < 0, propre au
+        module (pas de collision avec les jeux Steam)."""
+        return []

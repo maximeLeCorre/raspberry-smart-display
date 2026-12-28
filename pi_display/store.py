@@ -266,6 +266,14 @@ class Store:
                 "SELECT MIN(game_creation) FROM matches WHERE game_creation > 0").fetchone()
         return row[0] if row else None
 
+    def play_spans(self, since_ms: int = 0) -> list[tuple[int, int]]:
+        """(début ms, durée s) de NOS parties (table `matches` : 1 ligne par partie, pas les
+        10 joueurs ni les parties des amis) commencées depuis `since_ms`, pour le temps de jeu."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT game_creation, duration FROM matches WHERE game_creation >= ? "
+                "AND game_creation > 0 AND duration > 0 ORDER BY game_creation", (since_ms,)).fetchall()
+
     def total(self) -> int:
         with self._lock:
             return self._conn.execute("SELECT COUNT(*) FROM matches").fetchone()[0]

@@ -242,7 +242,7 @@ def test_session_accueil_puis_bilan(app, monkeypatch):
     assert steam.session is None and steam.last.gpu_max == 90
     home.draw(pygame.Surface((800, 480)))
     assert "steam" in [tid for tid, _ in home._tiles]               # session gardée : tuile des stats
-    assert home._tile_state("steam")[0] == "Steam"
+    assert home._tile_state("steam")[0] == "Jeux"
 
 
 def test_session_courte_sans_bilan(app, monkeypatch):
