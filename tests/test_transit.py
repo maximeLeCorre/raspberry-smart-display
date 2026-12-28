@@ -47,20 +47,59 @@ def test_parse_departures_reponse_vide_ou_inattendue():
     assert parse_departures({"Siri": {"ServiceDelivery": {}}}, ()) == []
 
 
-def test_parse_messages_perturbations_d_abord_sans_doublon():
-    def info(channel, *texts):
-        return {"InfoChannelRef": {"value": channel}, "Content": {"Message": [
-            {"MessageType": t[0], "MessageText": {"value": t[1]}} for t in texts]}}
-    data = {"Siri": {"ServiceDelivery": {"GeneralMessageDelivery": [{"InfoMessage": [
-        info("Information", ("TEXT_ONLY", "Ascenseur hors service")),
-        info("Perturbation", ("SHORT_MESSAGE", "Travaux"),
-             ("TEXT_ONLY", "<p>Travaux&nbsp;: trafic interrompu</p>")),
-        info("Information", ("TEXT_ONLY", "Ascenseur hors service")),
-    ]}]}}}
-    msgs = parse_messages(data)
-    assert [m.channel for m in msgs] == ["Perturbation", "Information"]
-    assert msgs[0].text == "Travaux : trafic interrompu"     # texte long, HTML nettoyé
-    assert msgs[0].is_disruption and not msgs[1].is_disruption
+def test_parse_messages_disruptions_bulk_lignes_suivies_et_en_cours():
+    """Format réel de ``disruptions_bulk/disruptions/v2`` (remplace general-message)."""
+    def dis(did, severity, title, message, begin="20261228T060000", end="20261229T030000"):
+        return {"id": did, "severity": severity, "cause": "PERTURBATION", "title": title,
+                "message": message, "applicationPeriods": [{"begin": begin, "end": end}]}
+    data = {"disruptions": [
+        dis("a", "INFORMATION", "Ascenseur", "<p>Ascenseur hors service</p>"),
+        dis("b", "BLOQUANTE", "Ligne L", "<p>Trafic&nbsp;interrompu</p>"),
+        dis("c", "PERTURBEE", "Ligne L : travaux", "Plus tard",
+            begin="20270125T223500", end="20270126T030000"),          # pas encore
+        dis("d", "BLOQUANTE", "Ligne R", "Autre ligne"),
+        dis("e", "PERTURBEE", "Ligne U", "<p>Ligne U Trafic perturbé</p>"),
+    ], "lines": [
+        {"id": "line:IDFM:C01740", "shortName": "L", "impactedObjects": [
+            {"type": "line", "id": "line:IDFM:C01740", "disruptionIds": ["a", "c", "b"]},
+            {"type": "stop_point", "id": "stop_point:IDFM:1", "disruptionIds": ["b"]}]},
+        {"id": "line:IDFM:C01741", "impactedObjects": [
+            {"type": "line", "disruptionIds": ["e", "inconnu"]}]},
+        {"id": "line:IDFM:C01731", "impactedObjects": [
+            {"type": "line", "disruptionIds": ["d"]}]},
+    ], "lastUpdatedDate": "2026-12-28T20:11:04.431Z"}
+    now = time.mktime((2026, 12, 28, 12, 0, 0, 0, 0, -1))
+    msgs = parse_messages(data, {"C01740": "L", "C01741": "U"}, now)
+    assert [(m.line, m.channel) for m in msgs] == [
+        ("L", "Perturbation"), ("U", "Perturbation"), ("L", "Information")]
+    assert msgs[0].text == "Ligne L : Trafic interrompu"     # HTML nettoyé, sans doublon
+    assert msgs[1].text == "Ligne U Trafic perturbé"         # titre déjà dans le message
+    assert msgs[0].is_disruption and not msgs[2].is_disruption
+    assert parse_messages({}, {"C01740": "L"}, now) == []
+
+
+def test_info_trafic_une_seule_requete_sur_la_route_disruptions_bulk(monkeypatch):
+    feed = tf.TransitFeed("k", stop_area="1", lines={"C01740": "L", "C01741": "U"},
+                          paris_words=("paris",))
+    urls = []
+
+    class Resp(io.BytesIO):
+        headers = Message()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def urlopen(req, timeout):
+        urls.append(req.full_url)
+        return Resp(b"{}")
+    monkeypatch.setattr(tf.urllib.request, "urlopen", urlopen)
+    feed._poll()
+    assert [u for u in urls if "stop-monitoring" not in u] == [
+        "https://prim.iledefrance-mobilites.fr/marketplace/disruptions_bulk/disruptions/v2"]
+    assert not any("general-message" in u for u in urls)
 
 
 def _dep(**kw):

@@ -7,9 +7,12 @@ thread de fond rafraîchit ; l'écran lit un ``snapshot()`` thread-safe.
   - prochains passages : ``/stop-monitoring?MonitoringRef=STIF:StopArea:SP:<zda>:``
     (réponse SIRI Lite : ``Siri.ServiceDelivery.StopMonitoringDelivery[0]
     .MonitoredStopVisit[]``) toutes les ``refresh_seconds`` ;
-  - info trafic de chaque ligne : ``/general-message?LineRef=STIF:Line::<id>:``
-    (``…GeneralMessageDelivery[0].InfoMessage[]``, vide = rien à signaler)
-    toutes les ``messages_minutes``.
+  - info trafic : ``/disruptions_bulk/disruptions/v2`` (API « Messages Info Trafic –
+    requête globale », JSON : ``disruptions[]`` + ``lines[]`` dont les
+    ``impactedObjects[].disruptionIds`` renvoient aux perturbations), **une seule**
+    requête pour tout le réseau, filtrée sur nos lignes et les perturbations en
+    cours, toutes les ``messages_minutes``. ⚠️ L'ancienne route SIRI Lite
+    ``/general-message`` a été retirée par PRIM (404 depuis fin novembre 2026).
 
 Identifiants (open data IDFM, jeux « zones-d-arrets » / « referentiel-des-lignes ») :
 une zone d'arrêt (`stop_area`) et ses lignes (ex. C01740 = ligne L), dans
@@ -40,7 +43,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 BASE_URL = "https://prim.iledefrance-mobilites.fr/marketplace"
-STOP_PATH, MSG_PATH = "stop-monitoring", "general-message"
+STOP_PATH, MSG_PATH = "stop-monitoring", "disruptions_bulk/disruptions/v2"
 QUOTA_RESERVE = 40          # requêtes gardées pour les redémarrages / imprévus
 MAX_INTERVAL = 900.0        # jamais plus de 15 min sans relevé (hors quota épuisé)
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -73,7 +76,7 @@ class Departure:
 
 @dataclass(frozen=True)
 class TrafficMessage:
-    channel: str          # « Perturbation », « Information », « Commercial »…
+    channel: str          # « Perturbation » ou « Information »
     text: str
     line: str = ""        # lettre de la ligne concernée
 
@@ -108,7 +111,7 @@ def _clean(text: str) -> str:
 
 
 def line_id(ref: str) -> str:
-    """« STIF:Line::C01740: » -> « C01740 »."""
+    """« STIF:Line::C01740: » ou « line:IDFM:C01740 » -> « C01740 »."""
     return ref.strip(":").rsplit(":", 1)[-1] if ref else ""
 
 
@@ -148,29 +151,53 @@ def parse_departures(data: dict, paris_words: tuple[str, ...],
     return out
 
 
-def parse_messages(data: dict, line: str = "") -> list[TrafficMessage]:
-    """Réponse general-message -> messages (perturbations d'abord), sans doublon."""
-    deliveries = (data.get("Siri", {}).get("ServiceDelivery", {})
-                  .get("GeneralMessageDelivery") or [])
-    out: list[TrafficMessage] = []
+def _local_epoch(stamp: str) -> float | None:
+    """« 20261223T030000 » (heure de Paris, sans fuseau) -> epoch (heure locale du Pi)."""
+    try:
+        return time.mktime(time.strptime(stamp, "%Y%m%dT%H%M%S"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _active(disruption: dict, now: float) -> bool:
+    """Perturbation en cours : ``now`` dans l'une de ses périodes d'application."""
+    for period in disruption.get("applicationPeriods") or []:
+        begin, end = _local_epoch(period.get("begin")), _local_epoch(period.get("end"))
+        if begin is not None and begin <= now and (end is None or now < end):
+            return True
+    return False
+
+
+def parse_messages(data: dict, lines: dict[str, str],
+                   now: float | None = None) -> list[TrafficMessage]:
+    """Réponse disruptions_bulk -> messages en cours sur nos ``lines`` (id IDFM ->
+    lettre), perturbations d'abord (bloquantes en tête), sans doublon."""
+    now = time.time() if now is None else now
+    by_id = {d.get("id"): d for d in data.get("disruptions") or [] if isinstance(d, dict)}
+    out: list[tuple[int, TrafficMessage]] = []
     seen = set()
-    for info in (deliveries[0].get("InfoMessage") or []) if deliveries else []:
-        texts = []
-        for msg in (info.get("Content") or {}).get("Message") or []:
-            raw = _value(msg.get("MessageText"))
-            if raw:
-                texts.append((msg.get("MessageType") == "SHORT_MESSAGE", _clean(raw)))
-        if not texts:
+    for line in data.get("lines") or []:
+        name = lines.get(line_id(str(line.get("id") or "")))
+        if name is None:
             continue
-        # Le texte le plus complet (les messages courts ne servent qu'à défaut).
-        text = max(texts, key=lambda t: (not t[0], len(t[1])))[1]
-        if text in seen:
-            continue
-        seen.add(text)
-        out.append(TrafficMessage(_value(info.get("InfoChannelRef")) or "Information",
-                                  text, line))
-    out.sort(key=lambda m: not m.is_disruption)
-    return out
+        for obj in line.get("impactedObjects") or []:
+            for did in obj.get("disruptionIds") or []:
+                dis = by_id.get(did)
+                if dis is None or did in seen or not _active(dis, now):
+                    continue
+                seen.add(did)
+                title, body = _clean(dis.get("title") or ""), _clean(dis.get("message") or "")
+                if title and body.startswith(title):     # le message reprend souvent le titre
+                    title = ""
+                text = f"{title} : {body}" if title and body else (title or body)
+                if not text:
+                    continue
+                severity = str(dis.get("severity") or "").upper()
+                channel = "Information" if severity in ("", "INFORMATION") else "Perturbation"
+                rank = {"BLOQUANTE": 0, "PERTURBEE": 1}.get(severity, 2)
+                out.append((rank, TrafficMessage(channel, text, name)))
+    out.sort(key=lambda r: r[0])
+    return [m for _, m in out]
 
 
 class TransitFeed:
@@ -217,7 +244,8 @@ class TransitFeed:
 
     # ----------------------------------------------------------------- interne
     def _get(self, path: str, params: dict) -> dict:
-        url = f"{BASE_URL}/{path}?{urllib.parse.urlencode(params)}"
+        query = urllib.parse.urlencode(params)
+        url = f"{BASE_URL}/{path}" + (f"?{query}" if query else "")
         req = urllib.request.Request(url, headers={"apikey": self.api_key,
                                                    "Accept": "application/json"})
         try:
@@ -293,11 +321,7 @@ class TransitFeed:
         if (self.lines and not self._blocked(MSG_PATH, now)
                 and time.time() - self._msg_ts >= self.messages_seconds):
             try:
-                msgs = []
-                for lid, name in self.lines.items():
-                    msgs += parse_messages(self._get(
-                        MSG_PATH, {"LineRef": f"STIF:Line::{lid}:"}), name)
-                msgs.sort(key=lambda m: not m.is_disruption)
+                msgs = parse_messages(self._get(MSG_PATH, {}), self.lines)
                 with self._lock:
                     self._messages = msgs
                 self._msg_ts = time.time()
