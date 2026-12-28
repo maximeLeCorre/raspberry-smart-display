@@ -35,6 +35,16 @@ key_file = "certs/apns_key.p8"
 topic = "fr.maxime.lolremote.watchkitapp"
 sandbox = false
 
+[wake]
+# Wake-on-LAN : PC déconnecté → la pastille « PC hors ligne » de l'accueil devient
+# le bouton « Allumer le PC » (paquet magique UDP broadcast, wake_on_lan.py).
+# MAC de la carte Ethernet du PC (Get-NetAdapter, colonne MacAddress) et broadcast
+# du LAN (ex. "192.168.1.255") : dans config.local.toml. mac = "" = désactivé.
+mac = ""
+broadcast = "255.255.255.255"
+ports = [9, 7]
+timeout_seconds = 180    # sans reconnexion de l'agent après ce délai : « Pas de réponse »
+
 [display]
 width = 800        # résolution interne de rendu (ne pas changer : écran 5")
 height = 480

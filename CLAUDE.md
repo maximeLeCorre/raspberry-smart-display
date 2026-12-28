@@ -57,7 +57,7 @@ Installer (**admin/UAC**, auto-élévation) : `…\install_pc_agent_autostart.ps
 
 ## Écrans (`pi_display/`)
 - `screen.py` : base `Screen` (attr `cycle`), fond PNG chargé 1×, redessin par **dirty rects**. Écran ouvert **à la main** sans appui `[display] idle_return_minutes` (5) → retour auto (accueil, ou écran de l'agent) ; écrans de l'agent jamais rabattus. Préavis `idle_warning_seconds` (10) = bandeau posé **par-dessus** (zone gardée puis remise après `present`), appui = rester (avalé), puis **glissement** (`transition.py`).
-- **system/** : `default` (horloge, météo, pastille PC haut-gauche, alerte santé Pi, 1 actu qui tourne, **dock de tuiles
+- **system/** : `default` (horloge, météo, pastille PC haut-gauche (PC déconnecté + `[wake] mac` = bouton **« Allumer le PC »** : paquet magique UDP broadcast ports 9/7, `wake_on_lan.py` ; « Allumage… » → « PC allumé » à la reconnexion de l'agent, sinon « Pas de réponse » après `timeout_seconds`), alerte santé Pi, 1 actu qui tourne, **dock de tuiles
   vivantes** selon modules : Jouer/Rejoindre, Historique, Serveur, Actus ; états écrits, pas que colorés : user daltonien),
   `news` + `rss_feed` (flux lu par le Pi ; article **complet** = page web parsée par `article_text.py` `c-chapo`/`c-body`, paginée ▲/▼), `weather` (courbe du jour + pluie, ◀/▶ + menu des jours ; clic sur la météo).
   `weather.py` = Open-Meteo sans clé (`[weather]`) → série **horaire** upsertée dans **`weather.db`** (base vide → rattrapage,
@@ -132,7 +132,7 @@ lockfile résiduel → se fier à `is_logged_in` (API), pas au fichier. ⚠️ J
 
 ## Config & secrets
 - `pi_display/config.toml` : réseau, FPS, GPIO, `[rss]`, `[modules]`, **`[riot] platform/regional`**,
-  **`[lol] summoner`/`friends`/`lobby_queue`/`lobby_invite`** (bouton Jouer).
+  **`[lol] summoner`/`friends`/`lobby_queue`/`lobby_invite`** (bouton Jouer). `[wake] mac`/`broadcast` (Wake-on-LAN) : vraies valeurs dans `config.local.toml`. ⚠️ WoL depuis l'arrêt = BIOS (ASUS : APM → *Power On By PCI-E* activé, *ErP* désactivé) + démarrage rapide Windows coupé ; pas d'ouverture de session auto → l'agent ne démarre qu'après connexion (veille = cas fiable).
 - `pc_agent/config.toml` : IP/port du Pi, `update_interval`, `[lol] launch_exe`/`launch_args` (Riot Client, pour le bouton Jouer). **Pas de clé.** Réglages du PC (ex. `tls = true`) : `pc_agent/config.local.toml` (hors Git), fusionné comme côté Pi.
 - **`.env`** (racine, **ignoré**, modèle `.env.example`) : `RIOT_API_KEY`, `DISPLAY_AUTH_TOKEN`, `SERVER_HOST`, `IDFM_API_KEY`, `REMOTE_API_TOKEN`, `RENTRER_STATS_TOKEN`, `PUSH_STATS_TOKEN`, `STEAM_API_KEY` ; ⚠️ c'est le `.env` **du Pi** qui compte : `deploy_pi.py` y copie ces 8 clés.
 

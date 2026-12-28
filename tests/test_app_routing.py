@@ -198,3 +198,39 @@ def test_selection_affiche_le_winrate_et_change_de_periode(app):
     net(app, type="data", screen="champselect", payload={"gameMode": "KIWI", "queueId": 2400})
     cs.draw(app.surface)
     assert cs._top == [{"championId": 3, "championName": "Galio"}]
+
+
+def test_pastille_pc_allume_le_pc_quand_il_est_deconnecte(app):
+    from modules.system.default_screen import PC_STATUS_ZONE
+    from wake_on_lan import PcWaker
+
+    sent = []
+    screen = app.screens["default"]
+    screen.waker = PcWaker({"mac": "AA:BB:CC:DD:EE:0F"},
+                           sender=lambda *a: sent.append(a))
+    app.set_screen("default")
+    surface = pygame.Surface((800, 480))
+    screen.draw(surface)
+    assert screen._status_key == ("Allumer le PC", "button")
+    screen.handle_touch(PC_STATUS_ZONE.center)
+    assert len(sent) == 1
+    screen.draw(surface)
+    assert screen._status_key == ("Allumage…", "busy")
+    screen.handle_touch(PC_STATUS_ZONE.center)       # pas de second envoi en attendant
+    assert len(sent) == 1
+    net(app, type="_connected")
+    app.current.draw(surface)
+    assert app.screens["default"]._status_key == ("PC allumé", "ok")
+    assert app.current.name == "default"
+
+
+def test_pastille_pc_inerte_si_connecte(app):
+    from modules.system.default_screen import PC_STATUS_ZONE
+    from wake_on_lan import PcWaker
+
+    sent = []
+    app.screens["default"].waker = PcWaker({"mac": "AA:BB:CC:DD:EE:0F"},
+                                           sender=lambda *a: sent.append(a))
+    net(app, type="_connected")
+    app.screens["default"].handle_touch(PC_STATUS_ZONE.center)
+    assert sent == []

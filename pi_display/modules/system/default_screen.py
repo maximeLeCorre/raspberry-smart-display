@@ -30,6 +30,7 @@ import time
 import pygame
 
 from screen import ASSETS_DIR, Screen
+from wake_on_lan import PcWaker
 
 from modules.transit.transit_screen import LINE_COLORS, arrival_label, next_arrival
 
@@ -50,6 +51,7 @@ WEATHER_Y = 214
 WEATHER_BAND = pygame.Rect(256, WEATHER_Y - 18, 520, 36)   # zone cliquable → écran Météo
 STATUS_Y = 256               # ligne d'alerte santé du Pi (vide si tout va bien)
 # Pastille « PC connecté » : en haut à gauche, sur l'illustration (hors panneaux).
+# PC déconnecté + [wake] mac configurée : devient le bouton « Allumer le PC » (WoL).
 PC_STATUS_ZONE = pygame.Rect(6, 6, 200, 36)
 WEATHER_ICON = 30            # côté de l'icône météo (px)
 
@@ -203,6 +205,7 @@ class DefaultScreen(Screen):
         self.feed = get_feed(app)
         self.weather = get_weather(app)
         self.health = get_pi_health(app)
+        self.waker = PcWaker(app.config.get("wake", {}))   # pastille « Allumer le PC »
         # Prochain train pour Paris à côté de l'horloge (module Trains actif + clé).
         tcfg = app.config.get("transit", {})
         self._train_dest = str(tcfg.get("home_destination", "saint-lazare"))
@@ -400,9 +403,10 @@ class DefaultScreen(Screen):
 
         connected = self.app.agent_connected
         alerts = tuple((k, round(v)) for k, v in self.health.alerts()) if self.health else ()
-        if connected != self._status_key:
-            dirty.append(self._draw_pc_status(surface, connected))
-            self._status_key = connected
+        status = self.waker.label(connected)
+        if status != self._status_key:
+            dirty.append(self._draw_pc_status(surface, *status))
+            self._status_key = status
         if alerts != self._alert_key:
             dirty.append(self._draw_alert(surface, alerts))
             self._alert_key = alerts
@@ -464,16 +468,19 @@ class DefaultScreen(Screen):
         surface.blit(small, (x, box.y + 72))
         return box
 
-    def _draw_pc_status(self, surface, connected: bool) -> pygame.Rect:
+    def _draw_pc_status(self, surface, text: str, tone: str) -> pygame.Rect:
         """Pastille d'état discrète, en haut à gauche (sur le ciel, au-dessus du
-        chat) : le PC (agent) est-il joignable ?"""
-        text, color = ("PC connecté", GREEN) if connected else ("PC hors ligne", FAINT)
+        chat) : le PC (agent) est-il joignable ? Déconnecté (+ WoL configuré) =
+        bouton « Allumer le PC » (bordure dorée), puis « Allumage… » etc. (écrit)."""
+        color = {"ok": GREEN, "button": GOLD, "busy": ORANGE, "warn": RED}.get(tone, FAINT)
         surf = self.font_status.render(text, True, color)
         self.clear_region(surface, PC_STATUS_ZONE)
         pill = pygame.Rect(PC_STATUS_ZONE.x + 4, PC_STATUS_ZONE.y + 4,
                            surf.get_width() + 34, 28)
-        pygame.draw.rect(surface, PANEL_FILL, pill, border_radius=14)
-        pygame.draw.rect(surface, BORDER, pill, width=2, border_radius=14)
+        pygame.draw.rect(surface, BG_PRIMARY if tone == "button" else PANEL_FILL, pill,
+                         border_radius=14)
+        pygame.draw.rect(surface, GOLD if tone == "button" else BORDER, pill, width=2,
+                         border_radius=14)
         pygame.draw.circle(surface, color, (pill.x + 14, pill.centery), 5)
         surface.blit(surf, (pill.x + 25, pill.centery - surf.get_height() // 2))
         return PC_STATUS_ZONE
@@ -723,6 +730,10 @@ class DefaultScreen(Screen):
 
     # ---------------------------------------------------------------- entrées
     def handle_touch(self, pos: tuple[int, int]) -> str | None:
+        if PC_STATUS_ZONE.collidepoint(pos):
+            if self.waker.can_wake(self.app.agent_connected):
+                self.waker.wake()                      # paquet magique (Wake-on-LAN)
+            return None
         if self.weather is not None and WEATHER_BAND.collidepoint(pos):
             self.app.manual_screen = "weather"
             self.app.set_screen("weather")
