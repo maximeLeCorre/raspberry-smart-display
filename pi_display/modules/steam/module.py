@@ -7,8 +7,9 @@ Le Pi fait l'internet (`steam_web.py`) : fond de la page magasin + logo
 guides (clé `STEAM_API_KEY` du .env du Pi pour ces trois derniers).
 
 Chaque session est gardée dans `steam.db` (table `sessions`, réécrite /min en jeu) :
-onglet Stats = temps de jeu par jour/semaine, top du mois (`stats.py`), aussi
-ouvert PC éteint par la tuile Steam de l'accueil (dès qu'une session est connue).
+onglet Stats = temps de jeu par jour/semaine (réparti par jeu), top du mois (`stats.py`).
+Hors jeu (PC éteint compris), la tuile Steam de l'accueil (dès qu'une session est
+connue) ouvre un **aperçu** des stats seules, tous jeux, sur fond neutre (`open_stats`).
 
 Pendant le jeu : accueil habillé (fond, logo, carte « En jeu », tuile du jeu →
 écran `steam` à onglets). À la fermeture (session ≥ `[steam] recap_min_minutes`) :
@@ -161,6 +162,8 @@ class SteamModule(Module):
         self.home_art = self.screen_art = self.logo = None
         self.accent = DEFAULT_ACCENT
         self._load_art(appid)
+        if "steam" in self.app.screens:        # l'écran montre le jeu lancé, plus l'aperçu
+            self.app.screens["steam"].preview = False
         current = self.app.current.name if self.app.current else ""
         if current == "default":              # rien d'autre devant : l'écran du jeu passe en avant
             self.app.manual_screen = None
@@ -261,14 +264,26 @@ class SteamModule(Module):
         top = games[:5]
         for g in top:
             if not g["name"]:
-                g["name"] = (self.cache.get(g["appid"], "name") or b"").decode() or f"Jeu {g['appid']}"
+                g["name"] = self._game_name(g["appid"])
         days, weeks = stats.daily(sessions, now), stats.weekly(sessions, now)
-        out = {"daily": days, "weekly": weeks, "top": top, "month": stats.month_label(now),
+        names = {int(x["appid"]): x["name"] for x in sorted(sessions, key=lambda x: x["started"])
+                 if x.get("name")}
+        by_game = {}
+        for key, series in (("daily_games", stats.daily_games(sessions, now)),
+                            ("weekly_games", stats.weekly_games(sessions, now))):
+            legend, bars = stats.group_games(series)
+            legend = [(a, secs, "Autres" if a == stats.OTHERS else names.get(a) or self._game_name(a))
+                      for a, secs in legend]
+            by_game[key] = {"legend": legend, "bars": bars}
+        out = {"daily": days, "weekly": weeks, **by_game, "top": top, "month": stats.month_label(now),
                "today": days[-1][1], "week": weeks[-1][1],
                "month_total": sum(g["seconds"] for g in games),
                "known": bool(sessions) or self.cache.has_sessions()}
         self._stats = (key, out)
         return out
+
+    def _game_name(self, appid: int) -> str:
+        return (self.cache.get(appid, "name") or b"").decode() or f"Jeu {appid}"
 
     def closest_achievements(self, s: Session) -> list[dict] | None:
         """Succès non obtenus rares mais atteignables du jeu affiché (None = pas de données)."""
@@ -359,11 +374,20 @@ class SteamModule(Module):
             self._changed()
 
     # ------------------------------------------------------------ actions
-    def open_screen(self, tab: str | None = None) -> None:
+    def open_screen(self, tab: str | None = None, preview: bool = False) -> None:
+        """Écran du jeu (en cours, sinon la dernière session : bilan, captures) ;
+        `preview` = aperçu des stats seules, tous jeux, sur fond neutre."""
+        screen = self.app.screens["steam"]
+        screen.preview = preview
         if tab:
-            self.app.screens["steam"].show_tab(tab)
+            screen.show_tab(tab)
+        screen._last = None
         self.app.manual_screen = "steam"
         self.app.set_screen("steam")
+
+    def open_stats(self) -> None:
+        """Tuile Steam hors jeu : aperçu du temps de jeu (même après la fin d'une session)."""
+        self.open_screen(preview=True)
 
     def friend_action(self, action: str, steam_id: str) -> bool:
         """`chat` = fenêtre de discussion Steam sur le PC ; `join` = rejoindre sa partie.
