@@ -143,6 +143,9 @@ class ChampSelectScreen(Screen):
     def enter(self) -> None:
         self._last_state = None
         self._pending = None
+        # Nouvelle sélection : panneau winrate (choix, banc) et non le dossier
+        # ouvert à la précédente, qui masquait les champions à toucher.
+        self.selected_puuid = None
         # Nouvelle session : on pourra re-demander les icônes encore manquantes.
         self.icons.forget_requests()
         self._splash_requested.clear()
@@ -157,6 +160,16 @@ class ChampSelectScreen(Screen):
         self.rerolls = payload.get("rerolls", self.rerolls) or 0
         self.queue_id = payload.get("queueId", self.queue_id) or 0
         self.game_mode = payload.get("gameMode", self.game_mode) or ""
+        # Dossier d'un joueur qui n'est plus dans l'équipe : plus de ligne pour le
+        # refermer (re-clic) -> retour au winrate, sinon choix et banc restent cachés.
+        if self.selected_puuid and self.selected_puuid not in {
+                p.get("riotId") for p in self.players}:
+            self.selected_puuid = None
+            self._last_state = None
+        # Choix de départ proposés (~15 s pour toucher) : on les montre d'office.
+        if self.choices and not old[1] and self.selected_puuid:
+            self.selected_puuid = None
+            self._last_state = None
         # Champion ou choix changés : la demande a abouti (ou n'a plus lieu d'être).
         if old != (self._my_champion_id(), tuple(c.get("championId") for c in self.choices)):
             self._pending = None
